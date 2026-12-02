@@ -615,6 +615,11 @@ Current shared high-level directory writer API slice:
   Netdata chain-named `ONLINE` active file before creating `<source>.journal`,
   preserving sequence continuity without leaving parallel active files in the
   same journal directory.
+- Go and Rust directory writers release any acquired writer descriptors and
+  mappings when construction returns an error. This covers retention failures
+  after eager creation or after opening a recovered active file. Go
+  `journal.NewLog` releases resources without running the live `Log.Close`
+  lifecycle.
 - Rust and Go high-level directory writers treat low-level
   append-open `unsupported journal` failures on existing active files as
   replaceable active-file failures. They preserve sequence identity when the
