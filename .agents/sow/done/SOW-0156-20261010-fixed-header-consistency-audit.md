@@ -717,9 +717,8 @@ ceiling the writers already enforce for regular files. Go
   size and hash-table sizing. Docs already state that both formats stop below
   4 GiB. Skills and `AGENTS.md` need no change, and the ledger is unchanged
   because the SOW stays completed.
-- Follow-up opportunity, not done: the Rust log writer's
-  `normalize_derived_max_file_size` duplicates the core normalizer's clamp;
-  exposing the core one would remove the copy.
+- Follow-up: the Rust log writer's `normalize_derived_max_file_size`
+  duplicates the core normalizer's clamp; tracked by pending SOW-0181.
 - Integration with SOW-0180 (PR #29, merged to master on 2026-12-02): its
   Rust test helper `seed_interrupted_active` reopened a closed, archived file
   with `open_for_append` to set the Online state. This SOW refuses appends to

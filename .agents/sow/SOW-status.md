@@ -45,6 +45,10 @@ order; the user may reorder it.
     differs (completed 2026-11-06, options A and 2B).
 23. SOW-0175 - Split the journalctl rewrites by responsibility (tracked by user
     decision 2026-11-07; after SOW-0097).
+24. SOW-0181 - Rust derived rotation size single owner (tracked 2026-12-02;
+    after the stacked PRs merge).
+25. SOW-0182 - Rust last visible entry without collecting all offsets (tracked
+    2026-12-02; after the stacked PRs merge).
 
 ## Current
 
@@ -81,6 +85,10 @@ None.
   SOW-0176 item I7; needs a public API decision.
 - SOW-0175 - Split The journalctl Rewrites By Responsibility: tracked
   2026-11-07 (SOW-0097 decision 7); after SOW-0097.
+- SOW-0181 - Rust Derived Rotation Size Single Owner: tracked 2026-12-02 from
+  the SOW-0156 regression; after the stacked PRs merge.
+- SOW-0182 - Rust Last Visible Entry Without Collecting All Offsets: tracked
+  2026-12-02 from the SOW-0176 regression; after the stacked PRs merge.
 
 ## Recently Closed Or Completed
 

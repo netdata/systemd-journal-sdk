@@ -454,6 +454,5 @@ count. `Vec::reserve` keeps amortized growth. This covers every caller
 - Sensitive data: none.
 - Artifacts: no spec, doc, skill or `AGENTS.md` change. The ledger is
   unchanged because the SOW stays completed.
-- Performance note, not fixed here: `reader_last_visible_entry` collects
-  every entry offset to read the last one for Online files. Reading only the
-  tail slot would avoid that work.
+- Follow-up: `reader_last_visible_entry` collects every entry offset to read
+  the last one for Online files; tracked by pending SOW-0182.
