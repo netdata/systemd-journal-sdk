@@ -1581,3 +1581,16 @@ fn entry_arrays_stop_doubling_near_the_ceiling() {
     writer.entry_growth_bound = 0;
     assert_eq!(writer.entry_array_capacity(&journal_file, 1024), 1024);
 }
+
+/// Regular files stop at the 4 GiB append ceiling, so a larger max file size
+/// is clamped instead of sizing a hash table the file can never hold.
+#[test]
+fn regular_create_allows_large_max_file_size() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("regular.journal");
+    let repo = crate::repository::File::from_path(&path).unwrap();
+    JournalFileOptions::new(test_uuid(1), test_uuid(2), test_uuid(3))
+        .with_optimized_buckets(None, Some(200 << 30))
+        .create::<MmapMut>(&repo)
+        .expect("regular create with 200 GiB max file size");
+}
