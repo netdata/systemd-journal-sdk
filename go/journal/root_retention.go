@@ -320,7 +320,7 @@ func (l *Log) SetRootRetentionPolicy(policy RetentionPolicy) error {
 		return err
 	}
 	policy = cloneRetentionPolicy(policy)
-	rotation := deriveRotationPolicy(l.rootRotation, policy, l.options.Compact)
+	rotation := deriveRotationPolicy(l.rootRotation, policy)
 	// Reapply caller overrides before normalization: l.options already contains
 	// bucket counts derived from the previous policy.
 	options := l.options
