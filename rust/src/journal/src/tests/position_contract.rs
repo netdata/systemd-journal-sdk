@@ -10,6 +10,7 @@ trait PositionCursor {
     fn head(&mut self);
     fn tail(&mut self);
     fn realtime(&self) -> u64;
+    fn has_entry(&self) -> bool;
     fn add_match(&mut self, data: &[u8]);
     fn cursor(&self) -> String;
     fn seek_cursor_forward(&mut self, cursor: &str);
@@ -30,6 +31,9 @@ impl PositionCursor for FileReader {
     }
     fn realtime(&self) -> u64 {
         self.get_realtime_usec().expect("realtime")
+    }
+    fn has_entry(&self) -> bool {
+        self.get_realtime_usec().is_ok()
     }
     fn add_match(&mut self, data: &[u8]) {
         FileReader::add_match(self, data)
@@ -59,6 +63,9 @@ impl PositionCursor for DirectoryReader {
     fn realtime(&self) -> u64 {
         self.get_realtime_usec().expect("realtime")
     }
+    fn has_entry(&self) -> bool {
+        self.get_realtime_usec().is_ok()
+    }
     fn add_match(&mut self, data: &[u8]) {
         DirectoryReader::add_match(self, data)
     }
@@ -86,6 +93,9 @@ impl PositionCursor for SdJournal {
     }
     fn realtime(&self) -> u64 {
         self.get_realtime_usec().expect("realtime")
+    }
+    fn has_entry(&self) -> bool {
+        self.get_realtime_usec().is_ok()
     }
     fn add_match(&mut self, data: &[u8]) {
         SdJournal::add_match(self, data)
@@ -381,4 +391,138 @@ fn directory_getters_keep_last_entry_after_failed_move() {
         reader.seek_tail();
         assert!(reader.get_realtime_usec().is_err(), "tail has no entry");
     }
+}
+
+/// Sequential directory reading must still poll earlier files after EOF, so an
+/// append to `a` after `b` (read last) reaches EOF is returned (PR #14 review).
+#[test]
+fn sequential_directory_polls_earlier_file_after_eof() {
+    for compact in [false, true] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let open = |name: &str, first_seqnum: u64| {
+            let repo = RepoFile::from_path(&dir.path().join(name)).expect("journal path");
+            let mut file = JournalFile::<MmapMut>::create(
+                &repo,
+                JournalFileOptions::new(test_uuid(1), test_uuid(2), test_uuid(3))
+                    .with_compact(compact),
+            )
+            .expect("create journal");
+            let writer = JournalWriter::new(&mut file, first_seqnum, test_uuid(4)).expect("writer");
+            LiveJournal { file, writer }
+        };
+        let mut a = open("a.journal", 1);
+        let mut b = open("b.journal", 4);
+        for usec in 1..=3 {
+            a.append(usec, None);
+        }
+        for usec in 4..=5 {
+            b.append(usec, None);
+        }
+        let mut reader = DirectoryReader::open(dir.path()).expect("open directory");
+        assert!(reader.non_overlapping, "compact={compact}");
+        for usec in 1..=5 {
+            assert!(reader.next().unwrap(), "compact={compact}: row {usec}");
+            assert_eq!(reader.get_realtime_usec().unwrap(), usec);
+        }
+        assert!(!reader.next().unwrap(), "compact={compact}: eof");
+        a.append(6, None);
+        assert!(
+            reader.next().unwrap(),
+            "compact={compact}: append to earlier file"
+        );
+        assert_eq!(reader.get_realtime_usec().unwrap(), 6, "compact={compact}");
+        assert!(
+            !reader.next().unwrap(),
+            "compact={compact}: eof after append"
+        );
+    }
+}
+
+/// A cursor seek past the last entry is a seek location, not a tail: rows
+/// appended later are returned, for files and directories (PR #14 review).
+#[test]
+fn future_cursor_seek_observes_append() {
+    let mut failures = Vec::new();
+    for directional in [false, true] {
+        for directory in [false, true] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let path = dir.path().join("journal/system.journal");
+            let mut live = LiveJournal::create(&path, false, 3);
+            live.append(1, None);
+            let mut first = FileReader::open(&path).expect("open");
+            assert!(first.next().unwrap());
+            // The written row has seqnum 1; i=2 names the next, unwritten one.
+            let cursor = first.get_cursor().unwrap().replace(";i=1;", ";i=2;");
+            assert!(cursor.contains(";i=2;"), "{cursor}");
+            let label = format!("directional={directional}/directory={directory}");
+            let moved = if directory {
+                let mut reader = DirectoryReader::open(path.parent().unwrap()).expect("open");
+                if directional {
+                    reader
+                        .seek_cursor_direction(&cursor, Direction::Forward)
+                        .unwrap();
+                } else {
+                    reader.seek_cursor(&cursor).unwrap();
+                }
+                live.append(2, None);
+                reader.next().unwrap() && reader.get_realtime_usec().ok() == Some(2)
+            } else {
+                let mut reader = FileReader::open(&path).expect("open");
+                if directional {
+                    reader
+                        .seek_cursor_direction(&cursor, Direction::Forward)
+                        .unwrap();
+                } else {
+                    reader.seek_cursor(&cursor).unwrap();
+                }
+                live.append(2, None);
+                reader.next().unwrap() && reader.get_realtime_usec().ok() == Some(2)
+            };
+            if !moved {
+                failures.push(label);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// Past a cursor beyond the last entry, failed moves keep no current entry and
+/// backward movement returns the newest entry at the seek, as libsystemd does
+/// for a cursor naming the next seqnum.
+#[test]
+fn future_cursor_seek_has_no_entry_until_moved_back() {
+    let mut failures = Vec::new();
+    for filtered in [false, true] {
+        for directory in [false, true] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let path = dir.path().join("journal/system.journal");
+            let mut live = LiveJournal::create(&path, false, 3);
+            live.append(1, None);
+            live.append(2, None);
+            let mut reader: Box<dyn PositionCursor> = if directory {
+                Box::new(DirectoryReader::open(path.parent().unwrap()).expect("open"))
+            } else {
+                Box::new(FileReader::open(&path).expect("open"))
+            };
+            if filtered {
+                reader.add_match(b"K=v");
+            }
+            assert!(reader.step());
+            // i=3 names the next seqnum, so libsystemd's previous also returns
+            // seqnum 2 after the append below.
+            let cursor = reader.cursor().replace(";i=1;", ";i=3;");
+            reader.seek_cursor_forward(&cursor);
+            let label = format!("filtered={filtered}/directory={directory}");
+            for _ in 0..2 {
+                if reader.step() || reader.has_entry() {
+                    failures.push(format!("{label}: entry after a failed move"));
+                }
+            }
+            live.append(3, None);
+            if !reader.step_back() || reader.realtime() != 2 {
+                failures.push(format!("{label}: previous did not return the newest entry"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
 }
