@@ -415,4 +415,45 @@ SOW-0177 tracks the validated-range summary.
 
 ## Regression Log
 
-None.
+- 2026-12-02: a damaged header entry count made Rust boot listing panic
+  (PR #27 review); fixed. See `## Regression - 2026-12-02`.
+
+## Regression - 2026-12-02
+
+### What Broke
+
+PR #27 review: for Online files, Rust `list_boots` now calls
+`reader_last_visible_entry`, which collects every entry offset through
+`offset_array::List::collect_offsets`. That function reserved the header's
+`n_entries` up front without checking it, so a damaged count panicked
+(capacity overflow) or aborted instead of returning. The base did not read
+that count on this path.
+
+### Why Validation Missed It
+
+The boot tests used intact headers, and the damaged-header tests did not
+cover an Online file's entry count on this path.
+
+### Fix
+
+`List::collect_offsets` reserves per array node, sized by the node's real
+capacity (`Node::len`, bounded by the object on disk), instead of the header
+count. `Vec::reserve` keeps amortized growth. This covers every caller
+(boot listing, verify, explorer).
+
+### Validation
+
+- Rust `list_boots_survives_huge_header_entry_count` (the review reproducer)
+  fails without the fix and passes with it.
+- Go parity: Go's entry-array walk grows per chunk and never preallocates
+  from the header count. `TestListBootsSurvivesHugeHeaderEntryCount` locks
+  this in and passes.
+- Same-failure search: this was the only `reserve`/`with_capacity` sized from
+  a header count in the Rust readers. Go preallocations are bounded by object
+  sizes (`reader.go`, `verify_graph.go`).
+- Sensitive data: none.
+- Artifacts: no spec, doc, skill or `AGENTS.md` change. The ledger is
+  unchanged because the SOW stays completed.
+- Performance note, not fixed here: `reader_last_visible_entry` collects
+  every entry offset to read the last one for Online files. Reading only the
+  tail slot would avoid that work.
