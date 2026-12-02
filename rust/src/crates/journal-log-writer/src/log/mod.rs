@@ -8,6 +8,7 @@ use chain::OwnedChain;
 mod config;
 pub use config::{Config, LogIdentityMode, LogOpenMode, RetentionPolicy, RotationPolicy};
 
+mod boot;
 mod helpers;
 mod startup;
 use helpers::*;
@@ -268,40 +269,17 @@ impl Log {
         Ok(())
     }
 
-    /// Captures both realtime and monotonic timestamps, similar to systemd's dual_timestamp_now().
-    ///
-    /// Returns (realtime_usec, monotonic_usec) where:
-    /// - realtime: microseconds since Unix epoch (CLOCK_REALTIME), monotonically increasing
-    /// - monotonic: microseconds since boot (CLOCK_MONOTONIC)
-    fn capture_dual_timestamp(
-        &mut self,
-        timestamps: &EntryTimestamps,
-        boot_id: uuid::Uuid,
-    ) -> Result<(u64, u64)> {
-        let realtime = match timestamps.entry_realtime_usec {
+    fn capture_realtime(&mut self, timestamps: &EntryTimestamps) -> u64 {
+        match timestamps.entry_realtime_usec {
             Some(ts) => self.clock.observe(Microseconds::new(ts)).get(),
             None => self.clock.now().get(),
-        };
-
-        let desired_monotonic = timestamps.entry_monotonic_usec.ok_or_else(|| {
-            WriterError::InvalidConfig("entry monotonic timestamp is required".to_string())
-        })?;
-        let monotonic = match self.last_boot_clock {
-            Some((tail_boot, tail_monotonic)) if boot_id == tail_boot => {
-                desired_monotonic.max(tail_monotonic.saturating_add(1))
-            }
-            _ => desired_monotonic,
-        };
-        Ok((realtime, monotonic))
+        }
     }
 
-    fn require_entry_monotonic(timestamps: &EntryTimestamps) -> Result<()> {
-        if timestamps.entry_monotonic_usec.is_none() {
-            return Err(WriterError::InvalidConfig(
-                "entry monotonic timestamp is required".to_string(),
-            ));
-        }
-        Ok(())
+    fn require_entry_monotonic(timestamps: &EntryTimestamps) -> Result<u64> {
+        timestamps.entry_monotonic_usec.ok_or_else(|| {
+            WriterError::InvalidConfig("entry monotonic timestamp is required".to_string())
+        })
     }
 
     /// Creates a new journal log.
@@ -417,7 +395,7 @@ impl Log {
     ///
     /// Overrides are safe by construction:
     /// - entry realtime is clamped to strict monotonic progression (`last + 1us` floor)
-    /// - entry monotonic is clamped to `last + 1us` within the same boot
+    /// - entry monotonic advances past the latest retained timestamp for the effective boot
     pub fn write_entry_with_timestamps(
         &mut self,
         items: &[&[u8]],
@@ -426,16 +404,16 @@ impl Log {
         if items.is_empty() {
             return Err(WriterError::EmptyEntry);
         }
-        Self::require_entry_monotonic(&timestamps)?;
+        let monotonic = Self::require_entry_monotonic(&timestamps)?;
 
         let entry_realtime = self.peek_entry_realtime(&timestamps);
         self.ensure_healthy()?;
         let filtered_items = self.raw_items_for_policy(items)?;
+        let boot_id = self.boot_id;
+        let monotonic = self.clamp_boot_monotonic(boot_id, monotonic)?;
         self.prepare_append_for_realtime(entry_realtime)?;
         let write_items = filtered_items.as_deref().unwrap_or(items);
-
-        let boot_id = self.boot_id;
-        let (realtime, monotonic) = self.capture_dual_timestamp(&timestamps, boot_id)?;
+        let realtime = self.capture_realtime(&timestamps);
         self.write_raw_entry_fields(
             write_items,
             timestamps.source_realtime_usec,
@@ -506,16 +484,16 @@ impl Log {
         if fields.is_empty() {
             return Err(WriterError::EmptyEntry);
         }
-        Self::require_entry_monotonic(&timestamps)?;
+        let monotonic = Self::require_entry_monotonic(&timestamps)?;
 
         let entry_realtime = self.peek_entry_realtime(&timestamps);
         self.ensure_healthy()?;
         let filtered_fields = self.structured_fields_for_policy(fields)?;
+        let boot_id = options.boot_id.unwrap_or(self.boot_id);
+        let monotonic = self.clamp_boot_monotonic(boot_id, monotonic)?;
         self.prepare_append_for_realtime(entry_realtime)?;
         let write_fields = filtered_fields.as_deref().unwrap_or(fields);
-
-        let boot_id = options.boot_id.unwrap_or(self.boot_id);
-        let (realtime, monotonic) = self.capture_dual_timestamp(&timestamps, boot_id)?;
+        let realtime = self.capture_realtime(&timestamps);
         self.write_structured_entry_fields(
             write_fields,
             timestamps.source_realtime_usec,
@@ -601,13 +579,11 @@ impl Log {
         };
 
         let boot_id = options.boot_id.unwrap_or(self.boot_id);
-        let mut override_field = *b"_BOOT_ID=00000000000000000000000000000000";
+        let override_field;
         let boot_field = if boot_id == self.boot_id {
             self.boot_id_field.as_slice()
         } else {
-            boot_id
-                .simple()
-                .encode_lower(&mut override_field[b"_BOOT_ID=".len()..]);
+            override_field = boot::boot_id_payload(boot_id);
             override_field.as_slice()
         };
         let total_items = fields.len() + 1 + usize::from(source_field.is_some());

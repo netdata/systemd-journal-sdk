@@ -316,9 +316,10 @@ should return `0, nil`; unexpected errors abort retention/preflight.
 `_SOURCE_REALTIME_TIMESTAMP`.
 
 The high-level `Log` append methods advance non-progressing realtime
-timestamps. They advance a non-progressing monotonic timestamp when the tail
-entry's boot ID matches the effective boot for the append. An append in a
-different boot keeps the supplied monotonic value.
+timestamps. They advance a non-progressing monotonic timestamp against the
+latest entry for the effective boot in the retained journal chain, including
+when entries for other boots intervene. If the chain has no entry for that
+boot, the append keeps the supplied monotonic value.
 
 A nonzero `EntryOptions.BootID` selects the effective boot for that append.
 `Options.BootID` remains the default through recovery and rotation.

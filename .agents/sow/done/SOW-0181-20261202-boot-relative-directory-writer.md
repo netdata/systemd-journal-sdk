@@ -4,8 +4,6 @@
 
 Status: completed
 
-Sub-state: Both SDK writers and the narrow Netdata backport validated.
-
 ## Requirements
 
 Correct boot-relative timestamps after active-file crash recovery in both SDKs. Netdata PR #25137 must preserve its ownership handoff, journal layout and SNMP retention. Change BootID selection at the directory-writer boundary and keep sequence identity and realtime ordering. Test omitted and explicit entry overrides, same-boot clamping, rotation, and stock journalctl readback.
@@ -83,7 +81,7 @@ Sensitive data gate: Synthetic data only.
 
 ## Outcome
 
-Both SDK directory writers preserve configured boot identity and scope the persisted monotonic floor to the effective entry boot.
+Both SDK directory writers preserve configured boot identity and use the latest retained entry for the effective boot as the monotonic floor, including when another boot intervenes.
 
 ## Lessons Extracted
 
@@ -95,4 +93,35 @@ Netdata PR #25137 consumes the verified pin and validates SNMP and DEM.
 
 ## Regression Log
 
-None.
+## Regression - 2026-12-02
+
+PR #30 review reproduced an A/B/A failure with directory-writer timestamps
+100, 1, and 20. The second A entry keeps 20 because the previous physical entry
+is from B. A's indexed posting is no longer chronological and a monotonic seek
+for 20 returns 100. The indexed seek regression failed on the original code in
+both languages. The original recovery tests covered a fresh boot and a
+same-boot resume without switching back to a previously indexed boot.
+
+Pre-implementation gate: ready. User requested fixes for production-reachable
+GitHub findings. Restore a floor for the effective boot using the DATA posting
+for that boot in the active file and the latest matching same-sequence retained
+segment on a miss. Preserve the adjacent-tail fast path and the file layout,
+retention, sequence handling, and low-level exact-writing options. Keep Go/Rust
+parity and document the per-boot floor. The approved Netdata #25137 pin
+`5eea9cd06f336bced8addfc9d041d136ec4595c1` remains unchanged. Use synthetic
+boot identifiers and temporary journals. Validate indexed seeking, rotation and
+reopen readback in both languages, then run writer regressions, stock verification
+where available, and the SOW audit before publication.
+
+Both implementations use the adjacent same-boot tail directly during ordinary
+appends. Boot switches look up the requested boot's indexed posting in the
+active segment, then retained archives in the same machine and sequence chain
+on a miss. New tests seek boot A at 101 after the A/B/A append in active,
+rotated and reopened journals. The API reference, writer guides and product
+spec describe the per-boot floor and distinguish the low-level writer contract.
+
+Validation passed: the Go journal race suite and vet, the final focused Go
+race tests, all 108 Rust log-writer tests and the doctest, and stock journalctl
+261.3 verification of Go and Rust interleaved-boot files. The SDK SOW audit
+passed. Codacy's linked analyzer findings on the original PR head were limited
+to test code. This SDK PR follow-up leaves the verified Netdata pin unchanged.

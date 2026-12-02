@@ -327,7 +327,7 @@ func NewLog(dir string, config LogConfig) (*Log, error) {
 		return nil, err
 	}
 	if config.OpenMode == LogOpenEager && l.writer == nil {
-		if err := l.ensureWriter(l.entryOptionsForAppend(EntryOptions{}), LogLifecycleReasonEagerOpen); err != nil {
+		if err := l.ensureWriter(EntryOptions{RealtimeUsec: l.entryRealtimeForAppend(EntryOptions{})}, LogLifecycleReasonEagerOpen); err != nil {
 			return nil, err
 		}
 	}
@@ -621,7 +621,10 @@ func (l *Log) Append(fields []Field, opts EntryOptions) error {
 		return err
 	}
 	fields = preparedFields
-	opts = l.entryOptionsForAppend(opts)
+	opts, err = l.entryOptionsForAppend(opts)
+	if err != nil {
+		return err
+	}
 	if err := l.enforceRetentionOnOpen(); err != nil {
 		return err
 	}
@@ -659,7 +662,10 @@ func (l *Log) AppendRaw(payloads [][]byte, opts EntryOptions) error {
 		return err
 	}
 	payloads = preparedPayloads
-	opts = l.entryOptionsForAppend(opts)
+	opts, err = l.entryOptionsForAppend(opts)
+	if err != nil {
+		return err
+	}
 	if err := l.enforceRetentionOnOpen(); err != nil {
 		return err
 	}
@@ -955,23 +961,34 @@ func (l *Log) archiveActive() (string, error) {
 	return archivePath, nil
 }
 
-func (l *Log) entryOptionsForAppend(opts EntryOptions) EntryOptions {
+func (l *Log) entryRealtimeForAppend(opts EntryOptions) uint64 {
+	realtime := opts.RealtimeUsec
+	if realtime == 0 && !opts.RealtimeUsecSet {
+		realtime = uint64(time.Now().UnixMicro())
+	}
+	if realtime <= l.lastRealtime {
+		return l.lastRealtime + 1
+	}
+	return realtime
+}
+
+func (l *Log) entryOptionsForAppend(opts EntryOptions) (EntryOptions, error) {
 	if isZeroUUID(opts.BootID) {
 		opts.BootID = l.options.BootID
 	}
-	realtimeSet := opts.RealtimeUsecSet || opts.RealtimeUsec != 0
-	if !realtimeSet {
-		opts.RealtimeUsec = uint64(time.Now().UnixMicro())
+	opts.RealtimeUsec = l.entryRealtimeForAppend(opts)
+	floor, found, err := l.bootMonotonicFloor(opts.BootID)
+	if err != nil {
+		return opts, err
 	}
-	if opts.RealtimeUsec <= l.lastRealtime {
-		opts.RealtimeUsec = l.lastRealtime + 1
-	}
-	monotonicSet := opts.MonotonicUsecSet || opts.MonotonicUsec != 0
-	if monotonicSet && opts.BootID == l.lastBootID && opts.MonotonicUsec <= l.lastMonotonic {
-		opts.MonotonicUsec = l.lastMonotonic + 1
+	if found && opts.MonotonicUsec <= floor {
+		if floor == ^uint64(0) {
+			return opts, ErrMonotonicUsecOverflow
+		}
+		opts.MonotonicUsec = floor + 1
 		opts.MonotonicUsecSet = true
 	}
-	return opts
+	return opts, nil
 }
 
 func durationUsec(d time.Duration) uint64 {
