@@ -75,6 +75,8 @@ order; the user may reorder it.
   search for and the in-package writer-lock helper files. The SDK core was
   verified clean.
 
+- SOW-0180 - Journal writer failed-constructor cleanup: completed.
+  Ports the Go fix to the SDK default-branch base and verifies both SDKs release resources.
 - SOW-0045 - Go Reader Alignment Optimization: 2026-12-01 regression
   (PR #14 review) repaired 2026-12-02: cursor seeks past the end follow later
   appends in Go and Rust, the Go explorer reports backward realtime seek
