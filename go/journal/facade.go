@@ -570,9 +570,10 @@ func SdJournalSeekCursor(j *sdJournal, cursor string) error {
 			return err
 		}
 		if !ok {
-			// An unsuccessful seek has no committed row; keep forward exhaustion.
+			// An unsuccessful seek has no committed row and is a seek location
+			// past the end, not a tail.
 			if directory, ok := j.reader.(*DirectoryReader); ok {
-				directory.clearDirectoryPosition()
+				directory.parkPastEnd()
 			}
 			return nil
 		}
