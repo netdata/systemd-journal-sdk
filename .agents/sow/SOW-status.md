@@ -81,7 +81,11 @@ order; the user may reorder it.
   search for and the in-package writer-lock helper files. The SDK core was
   verified clean.
 
-- SOW-0045 - Go Reader Alignment Optimization: regression repair completed
+- SOW-0045 - Go Reader Alignment Optimization: 2026-12-01 regression
+  (PR #14 review) repaired 2026-12-02: cursor seeks past the end follow later
+  appends in Go and Rust, the Go explorer reports backward realtime seek
+  errors, and sequential directory reads poll earlier files after EOF.
+  Earlier: regression repair completed
   2026-11-01. Go and Rust file, directory and facade readers follow the
   libsystemd position table, observe live appends exactly once (including under
   installed filters), keep the last entry after a failed move and return
