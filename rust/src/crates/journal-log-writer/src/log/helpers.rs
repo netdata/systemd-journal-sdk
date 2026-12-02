@@ -246,12 +246,12 @@ pub(super) fn align_to(value: u64, alignment: u64) -> u64 {
     value.saturating_add(alignment.saturating_sub(1)) & !(alignment.saturating_sub(1))
 }
 
-pub(super) fn normalize_derived_max_file_size(size: u64, compact: bool) -> u64 {
-    let mut size = align_to(size.max(1), PAGE_SIZE);
-    if compact && size > JOURNAL_COMPACT_SIZE_MAX {
-        size = JOURNAL_COMPACT_SIZE_MAX;
-    }
-    size.max(JOURNAL_FILE_SIZE_MIN)
+/// Writers stop every file at the compact offset limit, so it caps derived
+/// sizes for regular files too.
+pub(super) fn normalize_derived_max_file_size(size: u64) -> u64 {
+    align_to(size.max(1), PAGE_SIZE)
+        .min(JOURNAL_COMPACT_SIZE_MAX)
+        .max(JOURNAL_FILE_SIZE_MIN)
 }
 
 pub(super) fn derive_rotation_policy(config: &Config) -> RotationPolicy {
@@ -261,7 +261,6 @@ pub(super) fn derive_rotation_policy(config: &Config) -> RotationPolicy {
     {
         rotation.size_of_journal_file = Some(normalize_derived_max_file_size(
             retention_size / DERIVED_ROTATION_FRACTION,
-            config.compact,
         ));
     }
     if rotation.duration_of_journal_file.is_none()
@@ -310,5 +309,18 @@ mod field_name_tests {
             );
         }
         assert!(!is_journal_app_field_name(b"\xffNAME"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn derived_rotation_size_is_clamped_for_regular_files() {
+        assert_eq!(
+            normalize_derived_max_file_size(3 << 40),
+            JOURNAL_COMPACT_SIZE_MAX
+        );
     }
 }

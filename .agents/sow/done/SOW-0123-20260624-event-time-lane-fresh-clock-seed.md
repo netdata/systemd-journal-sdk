@@ -471,4 +471,40 @@ keeps past, increasing event times verbatim); defaults and restart behavior are 
 
 ## Regression Log
 
-None.
+- 2026-12-02: an empty eager tail file overrode the fresh realtime seed in Go
+  (PR #16 review); fixed. See `## Regression - 2026-12-02`.
+
+## Regression - 2026-12-02
+
+### What Broke
+
+PR #16 review: with a fresh realtime seed, an eager `NewLog` closed without
+appending leaves a zero-entry file. On the next open, Go took that file's tail
+realtime (0) as the clock floor, so an event below the seed was stored as
+given. Rust already ignores a zero tail (`chain.rs` `tail_realtime`,
+`startup.rs` `initial_log_clock`) and stores seed+1. That broke the seed
+contract in `go/journal/log.go` and the product spec, and Go/Rust parity.
+
+### Why Validation Missed It
+
+The seed tests covered fresh directories and chains whose tail has entries,
+but not an empty tail file left by eager open.
+
+### Fix
+
+`go/journal/log.go`: `applyChainTailState` and `attachOpenedWriter` take the
+tail realtime only when it is non-zero, matching Rust.
+
+### Validation
+
+- Go `TestFreshSeedSurvivesEmptyEagerFile`
+  (`go/journal/log_fresh_seed_empty_tail_test.go`, the review reproducer)
+  fails without the fix and passes with it. Go seed and log tests pass.
+- Rust `empty_eager_file_keeps_fresh_seed` locks in the existing Rust
+  behavior; all 8 Rust fresh-seed tests pass.
+- Same-failure search: the other Go assignments of `lastRealtime` run after
+  an append or are guarded by `nEntries > 0`.
+- Sensitive data: synthetic identities only.
+- Artifacts: the spec already states the seed contract this restores. Specs,
+  docs, skills and `AGENTS.md` need no change, and the status ledger is
+  unchanged because the SOW stays completed.
