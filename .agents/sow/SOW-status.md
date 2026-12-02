@@ -1,6 +1,6 @@
 # SOW Status
 
-Last updated: 2026-11-03
+Last updated: 2026-12-02
 
 ## Backlog Order
 
@@ -73,6 +73,8 @@ order; the user may reorder it.
 
 ## Recently Closed Or Completed
 
+- SOW-0180 - Journal writer failed-constructor cleanup: completed.
+  Ports the Go fix to the SDK default-branch base and verifies both SDKs release resources.
 - SOW-0045 - Go Reader Alignment Optimization: 2026-12-01 regression
   (PR #14 review) repaired 2026-12-02: cursor seeks past the end follow later
   appends in Go and Rust, the Go explorer reports backward realtime seek
