@@ -221,6 +221,10 @@ const (
 	// forward or backward movement found nothing, so movement continues beyond it.
 	edgeAfter
 	edgeBefore
+	// edgePastEnd is a seek location after the last entry, left by a cursor
+	// seek that found nothing. Like libsystemd's seek location it has no
+	// current entry, but forward movement returns entries appended later.
+	edgePastEnd
 )
 
 type readerRefreshSnapshot struct {
@@ -555,7 +559,7 @@ func (r *Reader) clearCurrentEntryState() {
 }
 
 func (r *Reader) currentEntryOffset() (uint64, error) {
-	if r.edge == edgeTail {
+	if r.edge == edgeTail || r.edge == edgePastEnd {
 		return 0, errEndOfEntries
 	}
 	return r.locationOffset()
@@ -894,6 +898,9 @@ func (r *Reader) Next() error {
 		// libsystemd: forward movement from an explicit tail never yields entries.
 		return errEndOfEntries
 	}
+	if r.edge == edgePastEnd {
+		return r.nextFromPastEnd()
+	}
 	r.edge = edgeNone
 	if r.entryIndex < -1 {
 		r.entryIndex = -1
@@ -905,6 +912,21 @@ func (r *Reader) Next() error {
 	}
 	r.clearRecoveryEOF()
 	return nil
+}
+
+func (r *Reader) nextFromPastEnd() error {
+	r.edge = edgeNone
+	if r.entryIndex < len(r.entryOffsets) {
+		// A refresh since the seek already loaded later entries.
+		r.clearRecoveryEOF()
+		return nil
+	}
+	r.entryIndex = len(r.entryOffsets)
+	err := r.nextAfterTailRefresh()
+	if errors.Is(err, errEndOfEntries) {
+		r.entryIndex, r.edge = len(r.entryOffsets), edgePastEnd
+	}
+	return err
 }
 
 func (r *Reader) nextFromRealtimeSeek() error {
@@ -1050,6 +1072,17 @@ func (r *Reader) SeekTail() error {
 	r.edge = edgeTail
 	r.realtimeSeek = nil
 	return nil
+}
+
+// seekPastLast leaves the reader after the last entry without the explicit
+// tail pin. A cursor seek that finds nothing is a seek location in libsystemd,
+// not a tail, so entries appended later are still returned.
+func (r *Reader) seekPastLast() {
+	r.clearRecoveryEOF()
+	r.clearCurrentEntryState()
+	r.entryIndex = len(r.entryOffsets)
+	r.edge = edgePastEnd
+	r.realtimeSeek = nil
 }
 
 func (r *Reader) SeekRealtimeUsec(usec uint64) error {
@@ -1303,7 +1336,8 @@ func (r *Reader) SeekCursor(cursor string) error {
 			return err
 		}
 		if !ok {
-			return r.SeekTail()
+			r.seekPastLast()
+			return nil
 		}
 		current, err := r.GetCursor()
 		if err != nil {
