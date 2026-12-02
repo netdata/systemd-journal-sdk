@@ -543,7 +543,8 @@ keeps new production copies out.
 
 ## Regression Log
 
-None.
+- 2026-12-02: legacy JSON dropped RAW field names, and three CLI tests did not
+  build with cgo off (PR #26 review); fixed. See `## Regression - 2026-12-02`.
 
 ## PR #26 Codacy Follow-Up - 2026-11-08
 
@@ -558,3 +559,58 @@ Codacy reported three new issues on the PR after the review fixes were pushed:
   comes from the CI workflow's `--jscpd` argument and runs without a shell.
   Marked `nosemgrep`, the narrow suppression `documentation/code-scanning.md`
   allows and other test harnesses here already use.
+
+## Regression - 2026-12-02
+
+### What Broke
+
+The PR #26 review reproduced two defects:
+
+1. When this SOW moved the legacy JSON outputs onto the shared JSON encoder,
+   Go `JSONEntry`, Rust `json_entry` and both facades' JSON mode started
+   skipping fields whose names are valid UTF-8 but not journald names (for
+   example `lower`), as journalctl does. The SDK's RAW field-name policy
+   writes such names. The base kept them, and the spec, the API docs and the
+   godoc say no data is lost. Decision 8 covered only export.
+2. `go/cmd/journalctl/directory_files_test.go`, `entry_output_test.go` and
+   `unit_name_hash_test.go` lacked `//go:build cgo` while the package code
+   they use is cgo-only, so `CGO_ENABLED=0 go test ./...`, the first step of
+   `coverage.yml`, failed to build.
+
+### Decision
+
+User decision 2026-12-01 (1A): the legacy JSON outputs keep raw field names.
+journalctl JSON keeps systemd's skip.
+
+### Why Validation Missed It
+
+The JSON tests used journald-valid names only, and the cgo-off build ran
+only in a workflow that triggers on PRs into master.
+
+### Fix
+
+- Go `EntryEncoder.rawNames` and Rust `EntryEncoder::raw_names`, set by
+  `legacyJSONEncoder()` / `EntryEncoder::legacy_json()`, keep every
+  non-empty UTF-8 name in JSON. `JSONEntry`, `json_entry` and both facade
+  JSON modes use them, and the journalctl CLI encoder is unchanged.
+  Non-UTF-8 names cannot be JSON object keys and remain skipped; export keeps
+  them.
+- `//go:build cgo` added to the three test files.
+
+### Validation
+
+- Go `TestJSONEntryKeepsUTF8RawFieldName` (the review reproducer) and
+  `TestFacadeJSONKeepsUTF8RawFieldName` fail without the fix and pass with
+  it; `TestEncoderJSONSkipsInvalidFieldNameLikeJournalctl` locks in the
+  journalctl behavior. Rust `legacy_json_keeps_utf8_raw_field_names` covers
+  the same three cases, fails without the fix and passes with it. The Rust
+  journal crate suite passes (237).
+- `CGO_ENABLED=0 go vet ./...` and `CGO_ENABLED=0 go test -run NONE ./...`
+  build cleanly.
+- Same-failure search: the only JSON encoder users are the journalctl CLI,
+  the legacy helpers and the facades. No other Go file in `go/cmd/journalctl`
+  that uses cgo-only code lacks the tag.
+- Sensitive data: none.
+- Artifacts: the spec and API docs already state that legacy JSON keeps the
+  fields, which the fix restores. No other artifact changes, and the ledger is
+  unchanged because the SOW stays completed.

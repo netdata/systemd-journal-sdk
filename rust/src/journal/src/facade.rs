@@ -1,8 +1,8 @@
 #![allow(non_snake_case)]
 
 use crate::{
-    BootInfo, DirectoryReader, Entry, EntryEncoder, EntryOutputOptions, FileReader, ReaderOptions,
-    SdkError, export_entry_bytes, format_entry_text,
+    BootInfo, DirectoryReader, Entry, EntryEncoder, FileReader, ReaderOptions, SdkError,
+    export_entry_bytes, format_entry_text,
 };
 use std::fmt;
 use std::path::Path;
@@ -532,11 +532,7 @@ impl SdJournal {
             OutputMode::Json => {
                 // Full values, as before; the SDK facade never truncates to null.
                 let mut out = Vec::new();
-                EntryEncoder::new(EntryOutputOptions {
-                    fields: None,
-                    show_all: true,
-                })
-                .append_json(&mut out, entry);
+                EntryEncoder::legacy_json().append_json(&mut out, entry);
                 Ok(out)
             }
         }

@@ -417,3 +417,49 @@ mod verification;
 mod indexed_snapshot;
 mod position_contract;
 mod reader_hardening;
+
+fn raw_name_entry() -> Entry {
+    Entry {
+        fields: HashMap::from([
+            ("MESSAGE".to_string(), b"x".to_vec()),
+            ("lower".to_string(), b"y".to_vec()),
+        ]),
+        field_values: HashMap::from([
+            ("MESSAGE".to_string(), vec![b"x".to_vec()]),
+            ("lower".to_string(), vec![b"y".to_vec()]),
+        ]),
+        payloads: vec![b"MESSAGE=x".to_vec(), b"lower=y".to_vec()],
+        seqnum: 0,
+        realtime: 0,
+        monotonic: 0,
+        boot_id: [0; 16],
+        cursor: String::new(),
+    }
+}
+
+/// RAW-policy writers store names journald rejects; the legacy JSON outputs
+/// keep them, while journalctl JSON skips them as systemd does.
+#[test]
+fn legacy_json_keeps_utf8_raw_field_names() {
+    let entry = raw_name_entry();
+    assert_eq!(
+        json_entry(&entry).get("lower"),
+        Some(&serde_json::json!("y"))
+    );
+
+    let mut facade = Vec::new();
+    EntryEncoder::legacy_json().append_json(&mut facade, &entry);
+    assert!(
+        String::from_utf8(facade)
+            .unwrap()
+            .contains("\"lower\":\"y\"")
+    );
+
+    let mut journalctl = Vec::new();
+    EntryEncoder::new(EntryOutputOptions {
+        fields: None,
+        show_all: true,
+    })
+    .append_json(&mut journalctl, &entry);
+    assert!(!String::from_utf8(journalctl).unwrap().contains("lower"));
+}

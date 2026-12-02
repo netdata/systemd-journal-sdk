@@ -599,8 +599,7 @@ func SdJournalProcessOutput(j *sdJournal, entry *Entry) (string, error) {
 		return ExportEntry(entry), nil
 	case "json":
 		// Full values, as before; the SDK facade never truncates to null.
-		encoder := NewEntryEncoder(EntryOutputOptions{ShowAll: true})
-		return string(encoder.AppendJSON(nil, entry)), nil
+		return string(legacyJSONEncoder().AppendJSON(nil, entry)), nil
 	default:
 		return formatEntryText(entry), nil
 	}
