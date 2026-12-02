@@ -467,7 +467,11 @@ func (l *Log) applyChainTailState(state chainState, explicitHeadSeqnum, explicit
 	if !explicitSeqnumID {
 		l.options.SeqnumID = state.seqnumID
 	}
-	l.lastRealtime = inheritedRealtime(state.tailRealtime)
+	// A zero-entry or invalid tail has no realtime; keep the fresh seed, as
+	// Rust does.
+	if realtime := inheritedRealtime(state.tailRealtime); realtime != 0 {
+		l.lastRealtime = realtime
+	}
 	if state.tailBootID == l.options.BootID {
 		l.lastMonotonic = inheritedMonotonic(state.tailMonotonic)
 	}
@@ -653,7 +657,9 @@ func (l *Log) attachOpenedWriter(w *Writer) {
 	l.options.BootID = w.bootID
 	l.options.HeadSeqnum = w.nextSeqnum
 	l.entriesInFile = int(w.header.nEntries)
-	l.lastRealtime = w.header.tailEntryRealtime
+	if w.header.tailEntryRealtime != 0 {
+		l.lastRealtime = w.header.tailEntryRealtime
+	}
 	l.lastMonotonic = w.header.tailEntryMonotonic
 }
 
