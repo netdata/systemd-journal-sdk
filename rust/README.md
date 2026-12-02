@@ -331,13 +331,16 @@ Lifecycle observers receive `Created`, `Rotated`, and `RetainedDeleted` events;
 `Log::with_artifact_sizer()` includes per-journal sidecar bytes in retained-size
 decisions. `write_entry_with_timestamps()` accepts
 `EntryTimestamps::source_realtime_usec` for `_SOURCE_REALTIME_TIMESTAMP`
-injection and clamps non-progressing realtime and monotonic overrides forward.
+injection and clamps non-progressing realtime overrides forward. Monotonic
+clamping applies when the last entry belongs to the same boot.
 The low-level `JournalWriter::add_entry()` path preserves explicit
 caller-provided realtime and monotonic timestamps without clamping or rejecting
 them; callers using that raw API are responsible for not producing same-boot
 backward monotonic entries unless they are intentionally creating invalid
-fixtures. On reopen, `Log` seeds the monotonic clamp floor from a persisted
-chain tail only when the tail entry boot ID matches the current writer boot ID.
+fixtures. On reopen, `Log` applies the persisted monotonic floor when the
+tail boot matches the effective entry boot. The configured boot remains the
+default through recovery and rotation. A structured write's explicit boot
+override determines both its ENTRY boot and indexed `_BOOT_ID`.
 `Log` is a single-writer object; callers must serialize method calls on one
 instance. The journal file contract is one writer per file. Acquire
 `journal_core::file::lock::WriterLock` when the caller wants the optional
