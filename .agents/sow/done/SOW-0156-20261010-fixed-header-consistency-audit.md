@@ -720,3 +720,9 @@ ceiling the writers already enforce for regular files. Go
 - Follow-up opportunity, not done: the Rust log writer's
   `normalize_derived_max_file_size` duplicates the core normalizer's clamp;
   exposing the core one would remove the copy.
+- Integration with SOW-0180 (PR #29, merged to master on 2026-12-02): its
+  Rust test helper `seed_interrupted_active` reopened a closed, archived file
+  with `open_for_append` to set the Online state. This SOW refuses appends to
+  archived files, as systemd does, so the helper now uses
+  `open_for_archive`, which is enough for a header rewrite.
+  `failed_open_releases_writer` passes; the product code is unchanged.

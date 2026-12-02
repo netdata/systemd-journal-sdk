@@ -57,7 +57,9 @@ fn seed_interrupted_active(root: &Path) {
     log.close().unwrap();
 
     // Recreate the state a committed active file has before a writer shuts down.
-    let mut file = JournalFile::<MmapMut>::open_for_append(&active, 8 * 1024 * 1024).unwrap();
+    // Closing archived it, and archived files refuse append opens, so rewrite
+    // the header through the archive-only open.
+    let mut file = JournalFile::<MmapMut>::open_for_archive(&active, 8 * 1024 * 1024).unwrap();
     file.journal_header_mut().state = JournalState::Online as u8;
     file.sync().unwrap();
 }
