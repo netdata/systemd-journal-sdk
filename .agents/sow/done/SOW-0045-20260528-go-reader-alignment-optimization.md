@@ -4,8 +4,11 @@
 
 Status: completed
 
-Sub-state: regression repair completed 2026-11-01; decisions 1-9 implemented
-and validated in Go and Rust, including v262 CLI re-certification.
+Sub-state: regression 2026-12-01 (PR #14 review blockers plus the Rust
+cursor-seek parity fix) repaired and validated; see
+`## Regression - 2026-12-01`. Earlier: regression repair completed
+2026-11-01; decisions 1-9 implemented and validated in Go and Rust, including
+v262 CLI re-certification.
 
 Original completion: 2026-05-29. Go reader now has Rust-aligned payload
 APIs where practical, mmap-backed Unix access, live/snapshot bounds,
@@ -443,6 +446,10 @@ implementation.
 - 2026-10-15: healthy refresh skipped the first append, plus related
   directory-seek and time-search gaps. Repaired and validated 2026-11-01; see
   `## Regression - 2026-10-15`.
+- 2026-12-01: PR #14 review found three blockers introduced by the 2026-10-15
+  repair (cursor seek past the end, explorer backward realtime seek error,
+  sequential directory polling after EOF), plus the same cursor defect in
+  Rust. Repaired and validated 2026-12-02; see `## Regression - 2026-12-01`.
 
 ## Regression - 2026-10-15
 
@@ -986,3 +993,148 @@ blocks validation.
 
 Sensitive data: synthetic fixtures and identities only; benchmark and matrix
 logs stay under `.local/`.
+
+## Regression - 2026-12-01
+
+### What Broke And Evidence
+
+The maintainer review of PR #14 (2026-11-24, changed to request-changes on
+2026-12-01) reported three blockers, each with a test that fails at the PR
+head and passes at the merge base. All three also fail at the top of the
+stack (`sow-0178/undecompressible-data-field`, checked 2026-12-01).
+
+1. Go cursor seek past the end pins the reader at the tail.
+   `Reader.SeekCursor` falls back to `SeekTail()` when no entry is at or after
+   the cursor (`go/journal/reader.go`, and `reader_cursor_direction.go` for
+   the directional form). The 2026-10-15 repair made `SeekTail` an explicit
+   tail (`edgeTail`), from which forward movement never yields entries, as in
+   libsystemd. A cursor seek is a seek location in libsystemd, not a tail, so
+   rows appended later must be returned. Base `SeekTail` had no pin. Affects
+   files and directories (resume from a cursor, then follow).
+2. Go explorer backward realtime seek drops the read error.
+   `firstRealtimeIndexAtOrAfter` now returns ENTRY read errors, but
+   `seekExplorerBackwardRealtime` (`go/journal/explorer.go`) discards it and
+   sets `entryIndex = -1`, so a file with an unreadable ENTRY on the search
+   path returns 0 rows and no error. Base stopped the search at the bad entry
+   and the scan then reported the error.
+3. Sequential directory polling skips earlier files after EOF (Go and Rust).
+   After EOF, `parkOnCurrentKey` / `park_on_current_key` leave the scan index
+   on the file of the last returned entry, and the forward sequential step
+   continues from there, so appends to an earlier live file (for example
+   `system.journal` next to `user-1000.journal`) are never returned. Go base
+   restarted the scan at the first file (index -1), whose reader sits at its
+   own end, so the append was found.
+
+### Why Validation Missed It
+
+The live matrices append to one file per directory, or to the file that
+holds the last returned entry, so no case appends to an earlier file after
+EOF in sequential mode. No test sought a cursor past the last entry and then
+appended. The explorer damage tests fault entries outside the backward
+realtime binary search.
+
+### Decisions
+
+User decision 2026-12-01: fix every blocker the maintainer reported on the
+stack, one PR at a time from the bottom (#14 first), each in the PR that
+introduced it, then merge the fix up the stack.
+
+User decision 2026-12-01 (1A): fix the same cursor-seek defect in Rust in
+this PR. A Rust parity test (`future_cursor_seek_observes_append`) shows
+`FileReader` and `DirectoryReader` `seek_cursor` and `seek_cursor_direction`
+past the last entry never see later appends, in all four combinations. In
+Rust this predates PR #14: the base branch already pinned the tail
+(`journal-core/src/file/cursor_direction.rs` `seek_anchor` falls back to
+`Location::Tail`, and `cursor.rs` maps `(Tail, Forward)` to no entry). Fixing
+Go alone would leave the languages with different follow behavior.
+
+### Plan
+
+1. Cursor seek past the end leaves the reader after the last entry without
+   the explicit-tail pin (the base `SeekTail` position), for the plain and
+   directional cursor seeks and through the directory reader.
+2. The explorer seek returns its error; the three explorer scans that call it
+   return that error to the `Explore` caller.
+3. After a sequential EOF the reader still keeps the last returned entry as
+   current (libsystemd), but the next forward step polls from the first file
+   again, in Go and Rust. Each file reader keeps its own exhausted position, so
+   re-polling earlier files returns only their appends.
+4. Add the maintainer's three Go reproducers as tests, plus a Rust test for
+   blocker 3.
+5. Rust: a cursor seek that finds nothing forward leaves a past-end seek
+   location (no current entry; forward movement returns later appends;
+   backward movement returns the newest entry), for the plain and
+   directional seeks, file and directory readers, with and without a filter.
+
+
+### Fix
+
+- Go `Reader`: new `edgePastEnd` seek location (`seekPastLast`), used when a
+  plain or directional forward cursor seek finds no entry. It has no current
+  entry, a failed next keeps it, later appends are returned, and previous
+  returns the newest entry at the seek.
+- Go `DirectoryReader`: a forward cursor seek without candidates, and the
+  facade's plain directory cursor seek (`parkPastEnd`), record `pastEnd`, so a
+  reversal continues from each file's past-end location instead of seeking
+  every file to the tail (which returned rows appended after the seek).
+- Go explorer: `seekForExplorer` and the backward seeks return the realtime
+  search error; the three explorer scans return it to the caller.
+- Go and Rust sequential directory stepping: a forward EOF sets
+  `pollFromFirst` / `poll_from_first`; the next forward step polls from the
+  first file. The last returned entry stays current until then.
+- Rust `JournalCursor`: private `past_end` flag and `park_past_end`. The
+  location rests on the last visible entry (via a backward step from the tail,
+  so filters apply) without making it current: `position()` reports no entry,
+  forward movement continues after it, backward movement returns it. An empty
+  population leaves the head. `seek_anchor` uses it for forward seeks without
+  an entry; `FileReader::seek_cursor` and `DirectoryReader::seek_cursor` use it
+  instead of `seek_tail`. The directory reader shares the cursor-seek reset in
+  `begin_cursor_seek` and keeps per-file locations on reversal (`past_end`).
+- `JournalCursor` gains a private field; it is only built through `new()` in
+  this repository, so no caller changes.
+
+### Validation
+
+- Maintainer reproducers (`go/journal/reader_follow_regression_test.go`):
+  `TestMaintainerD1FutureCursorObservesAppend` (file and directory),
+  `TestMaintainerD2ExplorerBackwardRealtimePropagatesEntryError`,
+  `TestMaintainerD3SequentialDirectoryPollsEarlierFileAfterEOF` fail before
+  and pass after. Added `TestPastEndCursorPreviousIgnoresLaterAppends`
+  (file/directory, filtered/unfiltered) and
+  `TestFacadeDirectoryFutureCursorFollowsAppend`.
+- Rust (`rust/src/journal/src/tests/position_contract.rs`):
+  `sequential_directory_polls_earlier_file_after_eof` (fails with the
+  directory change reverted), `future_cursor_seek_observes_append` (failed in
+  all four plain/directional x file/directory cases before),
+  `future_cursor_seek_has_no_entry_until_moved_back` (failed for directories
+  before the reversal change).
+- Existing contract tests still pass, including Go
+  `TestSdJournalSeekCursorPastEnd` (which caught a first attempt that left the
+  last entry current) and the Rust position contract suite.
+- `go test ./... -count=1`: pass. `CGO_ENABLED=0 go vet ./journal/...`: pass.
+  `cargo test --workspace`: 45 suites pass. `cargo clippy` on the changed
+  crates: 97 warnings before and after, all pre-existing. `gofmt`/`rustfmt`
+  clean on changed files.
+- Interoperability with the v262 oracle
+  (`.local/sow0045-oracle/systemd-v262-build/journalctl`, `systemd 262`):
+  reader hardening PASS (552 observations), directory matrix PASS, mixed
+  directory 42/42, journalctl query matrix 3,587 PASS / 0 FAIL.
+- `tests/duplication/check_duplication.py` does not exist on this branch; it
+  runs when the fix is merged up the stack.
+- Same-failure search: every other `SeekTail()` / `seek_tail()` call in Go and
+  Rust is an explicit tail request (API, explorer tail anchors, backward
+  directory reset, benchmarks), not a fallback for a failed seek.
+- Known difference kept: libsystemd resolves previous after a cursor seek
+  relative to the cursor's seqnum; the SDK returns the newest entry at the
+  seek. They agree when the cursor names the next seqnum (resume and follow);
+  they differ only if rows with a seqnum below the cursor are appended later.
+- Sensitive data: synthetic identities and fixtures only.
+
+### Artifact Maintenance
+
+- Spec `.agents/sow/specs/product-scope.md`: live position contract now states
+  the past-end cursor location, the explorer error and sequential polling.
+- `.agents/sow/SOW-status.md`: SOW-0045 in progress, then completed.
+- `AGENTS.md`, project skills, end-user docs: no change; public APIs are
+  unchanged and the behavior is the libsystemd position contract the spec
+  already promises.
