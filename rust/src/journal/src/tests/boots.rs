@@ -290,3 +290,26 @@ fn list_boots_dirty_archives_fresh_reader() {
     let mut facade = SdJournalOpenDirectory(dir.to_str().unwrap(), 0).unwrap();
     assert_eq!(rows(SdJournalListBoots(&mut facade).unwrap()), want);
 }
+
+/// A damaged header entry count must not size an allocation: listing boots of
+/// an Online file walks the entry array and must return, not panic or abort.
+#[test]
+fn list_boots_survives_huge_header_entry_count() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("system.journal");
+    write_boot_journal(
+        &path,
+        0x60,
+        &[(0xa0, 100, 1), (0xa0, 110, 2)],
+        Some(boot_hex),
+    );
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[16] = 1; // state = ONLINE
+    bytes[152..160].copy_from_slice(&(1u64 << 61).to_le_bytes()); // n_entries
+    std::fs::write(&path, &bytes).unwrap();
+
+    let outcome = std::panic::catch_unwind(|| {
+        FileReader::open(&path).map(|reader| reader.list_boots().map(|boots| boots.len()))
+    });
+    assert!(outcome.is_ok(), "list_boots panicked");
+}

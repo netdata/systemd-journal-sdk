@@ -672,4 +672,51 @@ Derive checks from format invariants, including relationships between fields.
 
 ## Regression Log
 
-No completed outcome has regressed in this pending SOW.
+- 2026-12-02: regular writers with a max file size of about 144 GiB or more
+  could no longer create files (PR #18 review); fixed. See
+  `## Regression - 2026-12-02`.
+
+## Regression - 2026-12-02
+
+### What Broke
+
+PR #18 review: this SOW extended the "journal cannot exceed 4 GiB" create
+refusal to regular files, but the max-file-size normalizers still clamped only
+compact files (Go `normalizeJournalMaxFileSize`, Rust core
+`normalize_journal_max_file_size`, and the Rust log writer's separate
+`normalize_derived_max_file_size`). The DATA hash table is sized from that
+value (`max_file_size / 576` buckets), so a regular `MaxFileSize` of about
+144 GiB or more, or a Log with `MaxBytes` of about 2.9 TiB and no rotation
+size, failed every create. Between about 80 GiB of retention and that point,
+each file below 4 GiB also carried an oversized table.
+
+### Why Validation Missed It
+
+The size tests covered compact clamping and the create refusal with small
+sizes, not a regular file with a very large configured max size.
+
+### Fix
+
+All three normalizers cap every format at the 4 GiB compact limit, the same
+ceiling the writers already enforce for regular files. Go
+`deriveRotationPolicy` no longer takes the unused compact flag.
+
+### Validation
+
+- Go `TestRegularCreateAllowsLargeMaxFileSize` (the review reproducer) and
+  `TestDerivedRotationSizeIsClampedForRegularFiles` pass; Go rotation,
+  retention and size tests pass.
+- Rust `regular_create_allows_large_max_file_size` (the review reproducer)
+  fails without the core fix and passes with it.
+  `derived_rotation_size_is_clamped_for_regular_files` passes, as do the Rust
+  core and log-writer suites.
+- Same-failure search: the Rust log writer had its own copy of the clamp, and
+  it is fixed too. No other normalizer exists.
+- Sensitive data: synthetic identities only.
+- Artifacts: `product-scope.md` now states the 4 GiB cap for derived rotation
+  size and hash-table sizing. Docs already state that both formats stop below
+  4 GiB. Skills and `AGENTS.md` need no change, and the ledger is unchanged
+  because the SOW stays completed.
+- Follow-up opportunity, not done: the Rust log writer's
+  `normalize_derived_max_file_size` duplicates the core normalizer's clamp;
+  exposing the core one would remove the copy.

@@ -396,4 +396,56 @@ notify 8.2 stale-entry bug by rebuilding its watcher.
 
 ## Regression Log
 
-None yet.
+- 2026-12-02: three registry watch defects found in the PR #25 review; fixed.
+  See `## Regression - 2026-12-02`.
+
+## Regression - 2026-12-02
+
+### What Broke
+
+The PR #25 review reproduced three defects in
+`rust/src/crates/journal-registry/src/registry/mod.rs`:
+
+1. `update_time_range` inserted metadata even for a file that was no longer
+   registered, and `reconcile` skipped any file with metadata. An index job
+   finishing after an unwatch therefore hid the file when its directory was
+   watched again.
+2. Watching a parent dropped the files of a watched symlinked child. Coverage
+   was decided by lexical prefix, but neither the scan (`follow_links(false)`)
+   nor notify follows a nested symlink, so the child was disarmed and its files
+   removed by the parent's reconcile.
+3. A path with `..` (`/x/a/../b`) counted as nested in a watched `/x/a`, so it
+   was never armed: the first scan worked, but later files were never
+   registered.
+
+### Why Validation Missed It
+
+The overlapping-watch tests used plain nested directories only, and no test
+updated a time range for an unregistered file.
+
+### Fix
+
+- `update_file_info` updates only registered files.
+- A new `covers` helper decides coverage the way the scan and notify reach
+  directories: every component below the outer directory must be a plain
+  name naming a real directory, not a symlink or `..`. `outermost`, the
+  reconcile retain (which now keeps files under watched directories its scan
+  cannot reach), the unwatch retain and the event filter all use it, so the
+  same lexical assumption is gone everywhere.
+- The `watch_directory` docs state the symlink and `..` behavior.
+
+### Validation
+
+- `rust/src/crates/journal-registry/tests/watch_reachability.rs`: the three
+  review reproducers, plus a test that unwatching a symlinked child forgets
+  its files even though a parent is watched. All four fail without the fix
+  and pass with it. The registry suite passes, and clippy reports no new
+  warnings.
+- Same-failure search: every lexical `starts_with` coverage check in the
+  registry now goes through `covers`/`reached`. The remaining prefix checks
+  only select candidates.
+- Go parity: Go has no registry (this SOW's original scope).
+- Sensitive data: none.
+- Artifacts: registry API doc comment updated. Specs, end-user docs, skills
+  and `AGENTS.md` need no change, and the ledger is unchanged because the SOW
+  stays completed.

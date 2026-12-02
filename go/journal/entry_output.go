@@ -35,7 +35,11 @@ type EntryEncoder struct {
 	showAll bool
 	// lossless keeps invalid and non-UTF-8 field names in export instead of
 	// stopping there, the ExportEntry contract since SOW-0043.
-	lossless  bool
+	lossless bool
+	// rawNames keeps every UTF-8 field name in JSON, the JSONEntry and facade
+	// contract, instead of skipping names journald rejects as journalctl does.
+	// RAW-policy writers store such names.
+	rawNames  bool
 	meta      []byte
 	metaItems [6]jsonItem
 	items     []jsonItem
@@ -251,7 +255,7 @@ func appendJSONString(dst, value []byte) []byte {
 func (e *EntryEncoder) jsonItems(entry *Entry) []jsonItem {
 	items := append(e.items[:0], e.metadata(entry)...)
 	forEachEntryData(entry, func(name, value []byte, separated bool) bool {
-		if !separated || string(name) == "_BOOT_ID" || !journaldFieldNameValid(name, true) || !e.selected(name) {
+		if !separated || string(name) == "_BOOT_ID" || !e.jsonNameKept(name) || !e.selected(name) {
 			return true
 		}
 		items = append(items, jsonItem{name: name, value: value})
@@ -260,6 +264,20 @@ func (e *EntryEncoder) jsonItems(entry *Entry) []jsonItem {
 	slices.SortStableFunc(items, func(a, b jsonItem) int { return bytes.Compare(a.name, b.name) })
 	e.items = items
 	return items
+}
+
+func (e *EntryEncoder) jsonNameKept(name []byte) bool {
+	if e.rawNames {
+		// Only UTF-8 names can be JSON object keys.
+		return len(name) > 0 && utf8.Valid(name)
+	}
+	return journaldFieldNameValid(name, true)
+}
+
+// legacyJSONEncoder serves JSONEntry and the facade JSON mode: full values and
+// every UTF-8 field name, so no data a RAW writer stored is dropped.
+func legacyJSONEncoder() *EntryEncoder {
+	return &EntryEncoder{showAll: true, rawNames: true}
 }
 
 // metadata returns the six fields systemd prints for every entry. The values
@@ -380,8 +398,7 @@ func ExportEntry(entry *Entry) string {
 // other values as byte slices of ints, repeated fields as arrays. Values are
 // never replaced by null (journalctl --all), so no data is lost.
 func JSONEntry(entry *Entry) (map[string]interface{}, error) {
-	e := EntryEncoder{showAll: true}
-	items := e.jsonItems(entry)
+	items := legacyJSONEncoder().jsonItems(entry)
 	result := make(map[string]interface{}, len(items))
 	for start := 0; start < len(items); {
 		end := start + 1
