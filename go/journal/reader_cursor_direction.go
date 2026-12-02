@@ -100,7 +100,8 @@ func (r *Reader) seekCursorDirection(want parsedCursorLocation, direction Direct
 		}
 		if offset == 0 {
 			if direction == DirectionForward {
-				return r.SeekTail()
+				r.seekPastLast()
+				return nil
 			}
 			return r.SeekHead()
 		}
@@ -444,6 +445,8 @@ func (dr *DirectoryReader) SeekCursorDirection(cursor string, direction Directio
 			best = exact
 		}
 		if best < 0 {
+			// Each file holds its own seek location past its last entry.
+			dr.pastEnd = direction == DirectionForward
 			return nil
 		}
 		key := dr.candidates[best].key

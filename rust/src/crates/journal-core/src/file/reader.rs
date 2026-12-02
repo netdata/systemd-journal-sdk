@@ -177,6 +177,15 @@ impl<'a, M: MemoryMap> JournalReader<'a, M> {
         self.cursor.set_location(location)
     }
 
+    /// Leaves a seek location after the last visible entry with no current
+    /// entry; forward movement returns later appends.
+    #[doc(hidden)]
+    pub fn park_past_end(&mut self, file: &'a JournalFile<M>) -> Result<()> {
+        self.drop_guards();
+        self.recovery_eof = None;
+        self.cursor.park_past_end(file)
+    }
+
     #[doc(hidden)]
     pub fn seek_cursor_direction(
         &mut self,
