@@ -603,7 +603,8 @@ Current shared high-level directory writer API slice:
   from retention when explicit rotation thresholds are omitted. If size
   retention is configured and rotation max file size is unset, the effective
   active-file max size is `retention_max_bytes / 20`, normalized with
-  systemd-compatible minimum/alignment and compact-size guardrails. If age
+  systemd-compatible minimum/alignment and capped at 4 GiB for regular and
+  compact files alike. If age
   retention is configured and rotation max duration is unset, the effective
   active-file max duration is `retention_max_age / 20`, rounded up to the
   implementation's smallest supported positive interval. Explicit rotation max
@@ -611,7 +612,8 @@ Current shared high-level directory writer API slice:
   makes default retention operate in 5% chunks by size, by time, or by both
   dimensions when both retention limits are configured.
 - Rust and Go direct-file and high-level writers use the
-  effective max file size to choose systemd-compatible hash-table sizing:
+  effective max file size, capped at 4 GiB for both formats because writers
+  stop every file there, to choose systemd-compatible hash-table sizing:
   data buckets are `max(max_file_size * 4 / 768 / 3, 2047)` and field buckets
   are `1023`, unless the direct-file caller explicitly overrides bucket counts.
 - Rust and Go strict systemd naming mode archives any stale
