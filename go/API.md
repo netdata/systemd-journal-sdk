@@ -245,6 +245,8 @@ chain state, but creates a new active file on first append.
 
 `LogOpenEager` creates or opens the active journal file during `NewLog`, proving
 file creation/open and configured writer options before callers accept work.
+If `NewLog` fails after opening a journal file, it closes the acquired file and
+mapping before returning the startup error.
 
 Writer identity is strict. Callers provide `Options.MachineID` and
 `Options.BootID` explicitly, and append calls provide generated-entry
