@@ -31,22 +31,24 @@ order; the user may reorder it.
 15. SOW-0167 - Go reader eager entry-array load.
 16. SOW-0168 - journalctl follow wait and error parity (decided 2026-11-03:
     cheap polling first).
-17. SOW-0170 - Rust rewrite of Netdata systemd-journal.plugin (tracked; not
-    now, by user decision 2026-11-03).
-18. SOW-0171 - Continue sealing when reopening a sealed file (tracked; SOW-0156
-    decision N1, 2026-11-03).
-19. SOW-0172 - Rust Log fails late on a relative directory (completed
-    2026-11-04, option A).
-20. SOW-0173 - Rust Registry skips files under a relative directory (completed
-    2026-11-05, option A).
-21. SOW-0174 - Rust Registry unwatch leaves files when the directory key
-    differs (completed 2026-11-06, options A and 2B).
-22. SOW-0175 - Split the journalctl rewrites by responsibility (tracked by user
-    decision 2026-11-07; after SOW-0097).
-23. SOW-0177 - Report the validated sealed range from verification (tracked
+17. SOW-0177 - Report the validated sealed range from verification (tracked
     2026-11-08 from SOW-0176; needs a public API decision).
+18. SOW-0170 - Rust rewrite of Netdata systemd-journal.plugin (tracked; not
+    now, by user decision 2026-11-03).
+19. SOW-0171 - Continue sealing when reopening a sealed file (tracked; SOW-0156
+    decision N1, 2026-11-03).
+20. SOW-0172 - Rust Log fails late on a relative directory (completed
+    2026-11-04, option A).
+21. SOW-0173 - Rust Registry skips files under a relative directory (completed
+    2026-11-05, option A).
+22. SOW-0174 - Rust Registry unwatch leaves files when the directory key
+    differs (completed 2026-11-06, options A and 2B).
+23. SOW-0175 - Split the journalctl rewrites by responsibility (tracked by user
+    decision 2026-11-07; after SOW-0097).
 
 ## Current
+
+None.
 
 ## Pending
 
@@ -82,8 +84,6 @@ order; the user may reorder it.
 
 ## Recently Closed Or Completed
 
-- SOW-0176 - Single Ownership Follow-ups: completed 2026-11-08; follow-up
-  SOW-0177.
 - SOW-0174 - Rust Registry Unwatch Leaves Files When The Directory Key
   Differs: completed 2026-11-06. Unwatch forgets exactly the files no
   remaining watch covers, overlapping watches work in any order, failures
@@ -103,6 +103,9 @@ order; the user may reorder it.
   2026-11-04. Rust `Log` resolves a relative directory once at construction,
   in default and root modes, and refuses an empty one, matching Go.
   Follow-up: SOW-0173.
+
+- SOW-0176 - Single Ownership Follow-ups: completed 2026-11-08; follow-up
+  SOW-0177.
 
 - SOW-0097 - Single Ownership Of Journal Behavior: completed 2026-11-08. CLI
   copies of journal behavior moved into public SDK owners in both languages;
