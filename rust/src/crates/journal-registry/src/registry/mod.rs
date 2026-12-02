@@ -16,7 +16,7 @@ use notify::{
     event::{EventKind, ModifyKind, RenameMode},
 };
 use parking_lot::RwLock;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use tracing::{error, info, trace, warn};
 
@@ -121,10 +121,13 @@ impl Repository {
             .collect()
     }
 
-    /// Update time range metadata for a file
+    /// Update time range metadata for a registered file. An update for a file
+    /// that is no longer registered (an index job finishing after an unwatch)
+    /// is dropped, so it cannot make a later rescan treat the file as known.
     fn update_file_info(&mut self, file_info: FileInfo) {
-        let file = file_info.file.clone();
-        self.file_metadata.insert(file, file_info);
+        if let Some(entry) = self.file_metadata.get_mut(&file_info.file) {
+            *entry = file_info;
+        }
     }
 }
 
@@ -158,15 +161,45 @@ fn absolute_directory(path: &str) -> Result<String> {
         })
 }
 
-/// Watched directories that need a notify watch: those not inside another
-/// watched directory, whose recursive watch already covers them.
+/// Whether the recursive scan and notify watch of `outer` reach `inner`.
+/// Neither follows a nested symlink, and a `..` component leaves the tree, so
+/// a lexical prefix alone is not enough: every component below `outer` must be
+/// a plain name naming a real directory.
+fn covers(outer: &str, inner: &Path) -> bool {
+    let Ok(rest) = inner.strip_prefix(outer) else {
+        return false;
+    };
+    let mut current = PathBuf::from(outer);
+    for component in rest.components() {
+        let Component::Normal(name) = component else {
+            return false;
+        };
+        current.push(name);
+        match std::fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.is_dir() => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Whether a watched directory reaches the journal file at `path`.
+fn reached<'a>(mut watched: impl Iterator<Item = &'a String>, path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    watched.any(|dir| covers(dir, parent))
+}
+
+/// Watched directories that need a notify watch: those not covered by
+/// another watched directory's recursive watch.
 fn outermost(watched: &HashSet<String>) -> HashSet<String> {
     watched
         .iter()
         .filter(|dir| {
             !watched
                 .iter()
-                .any(|other| other != *dir && Path::new(dir.as_str()).starts_with(other))
+                .any(|other| other != *dir && covers(other, Path::new(dir.as_str())))
         })
         .cloned()
         .collect()
@@ -285,8 +318,25 @@ impl RegistryInner {
         info!("found {} journal files in {}", files.len(), dir);
 
         let found: HashSet<&str> = files.iter().map(File::path).collect();
-        self.repository
-            .retain_files(|file| !file.as_path().starts_with(dir) || found.contains(file.path()));
+        // Files under a watched directory this scan cannot reach (behind a
+        // symlink or `..`) belong to that directory's own scan.
+        let unreached: Vec<&String> = self
+            .watched_directories
+            .iter()
+            .filter(|other| {
+                other.as_str() != dir
+                    && Path::new(other.as_str()).starts_with(dir)
+                    && !covers(dir, Path::new(other.as_str()))
+            })
+            .collect();
+        self.repository.retain_files(|file| {
+            let path = file.as_path();
+            !path.starts_with(dir)
+                || found.contains(file.path())
+                || unreached
+                    .iter()
+                    .any(|other| path.starts_with(other.as_str()))
+        });
         drop(found);
 
         for file in files {
@@ -337,7 +387,9 @@ impl Registry {
     /// A relative directory is resolved against the working directory at call
     /// time, lexically (symlinks and `..` are kept); an empty one is refused.
     /// Trailing separators are ignored. Directories may overlap: a directory
-    /// inside or around one already watched is supported. On error the
+    /// inside or around one already watched is supported. A directory reached
+    /// only through a symlink or `..` keeps its own watch, because neither the
+    /// scan nor notify follows those paths. On error the
     /// registry is left unchanged, except that a watch which could not be
     /// restored is logged and stays disarmed. After success, a failed rescan of
     /// a directory whose watch changed hands is logged, not returned, because
@@ -401,7 +453,7 @@ impl Registry {
 
         inner.repository.retain_files(|file| {
             let path = file.as_path();
-            !path.starts_with(&dir) || watched.iter().any(|other| path.starts_with(other))
+            !path.starts_with(&dir) || reached(watched.iter(), path)
         });
         inner.watched_directories = watched;
         for nested in &rearmed {
@@ -447,10 +499,7 @@ impl Registry {
 
     /// Events queued before an unwatch must not bring its files back.
     fn is_watched(inner: &RegistryInner, path: &Path) -> bool {
-        let watched = inner
-            .watched_directories
-            .iter()
-            .any(|dir| path.starts_with(dir));
+        let watched = reached(inner.watched_directories.iter(), path);
         if !watched {
             trace!("ignoring event outside watched directories: {:?}", path);
         }

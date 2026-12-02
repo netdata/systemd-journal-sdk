@@ -41,17 +41,18 @@ const (
 	fileSizeIncrease = 8 * 1024 * 1024 // 8 MiB
 	// systemd's DATA object decompression limit is 768 MiB.
 	maxUncompressedDataObjectSize = 768 * 1024 * 1024
-	// Compact journals store object offsets in 32-bit fields.
+	// Compact journals store object offsets in 32-bit fields. Writers also stop
+	// regular files at this size, so it caps every max file size.
 	journalCompactSizeMax = uint64(1<<32 - 1)
 )
 
-func normalizeJournalMaxFileSize(size uint64, compact bool) uint64 {
+func normalizeJournalMaxFileSize(size uint64) uint64 {
 	if size == 0 {
 		size = defaultMaxFileSize
 	} else {
 		size = alignTo(size, pageSize)
 	}
-	if compact && size > journalCompactSizeMax {
+	if size > journalCompactSizeMax {
 		size = journalCompactSizeMax
 	}
 	if size < journalFileSizeMin {

@@ -42,6 +42,10 @@ pub struct EntryEncoder {
     /// Keeps invalid and non-UTF-8 field names in export instead of stopping
     /// there, the `export_entry_bytes` contract since SOW-0043.
     lossless: bool,
+    /// Keeps every UTF-8 field name in JSON, the `json_entry` and facade
+    /// contract, instead of skipping names journald rejects as journalctl
+    /// does. RAW-policy writers store such names.
+    raw_names: bool,
     meta: Vec<u8>,
     meta_ends: [usize; 6],
     items: Vec<Item>,
@@ -191,6 +195,25 @@ impl EntryEncoder {
     /// metadata first and on-disk order among values of one field. Unlike
     /// export, JSON skips an invalid field and continues (systemd
     /// `update_json_data_split`).
+    fn json_name_kept(&self, name: &[u8]) -> bool {
+        if self.raw_names {
+            // Only UTF-8 names can be JSON object keys.
+            !name.is_empty() && std::str::from_utf8(name).is_ok()
+        } else {
+            is_journal_field_name_valid(name, true)
+        }
+    }
+
+    /// The encoder for `json_entry` and the facade JSON mode: full values and
+    /// every UTF-8 field name, so no data a RAW writer stored is dropped.
+    pub(crate) fn legacy_json() -> Self {
+        Self {
+            show_all: true,
+            raw_names: true,
+            ..Self::default()
+        }
+    }
+
     fn collect_json_items(&mut self, entry: &Entry, payloads: &[Vec<u8>]) {
         self.fill_metadata(entry);
         let mut items = std::mem::take(&mut self.items);
@@ -206,10 +229,7 @@ impl EntryEncoder {
                 continue;
             };
             let name = &payload[..eq];
-            if name == b"_BOOT_ID"
-                || !is_journal_field_name_valid(name, true)
-                || !self.selected(name)
-            {
+            if name == b"_BOOT_ID" || !self.json_name_kept(name) || !self.selected(name) {
                 continue;
             }
             items.push(Item {
@@ -453,10 +473,7 @@ pub fn export_entry(entry: &Entry) -> String {
 /// byte arrays, repeated fields as arrays. Values are never replaced by null
 /// (journalctl `--all`), so no data is lost.
 pub fn json_entry(entry: &Entry) -> serde_json::Value {
-    let mut encoder = EntryEncoder::new(EntryOutputOptions {
-        fields: None,
-        show_all: true,
-    });
+    let mut encoder = EntryEncoder::legacy_json();
     let synthesized;
     let payloads = match entry_payloads(entry) {
         Some(payloads) => payloads,
