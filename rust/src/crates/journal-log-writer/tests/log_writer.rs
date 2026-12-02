@@ -350,6 +350,9 @@ fn parse_u64_field(row: &serde_json::Value, key: &str) -> Option<u64> {
 mod close_without_retention;
 #[path = "log_writer/entries_policy.rs"]
 mod entries_policy;
+#[cfg(target_os = "linux")]
+#[path = "log_writer/failed_open.rs"]
+mod failed_open;
 #[path = "log_writer/lifecycle.rs"]
 mod lifecycle;
 #[path = "log_writer/naming.rs"]

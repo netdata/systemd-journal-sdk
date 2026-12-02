@@ -1,6 +1,6 @@
 # SOW Status
 
-Last updated: 2026-11-03
+Last updated: 2026-12-02
 
 ## Backlog Order
 
@@ -76,6 +76,9 @@ order; the user may reorder it.
   by user decision.
 
 ## Recently Closed Or Completed
+
+- SOW-0180 - Journal writer failed-constructor cleanup: completed.
+  Ports the Go fix to the SDK default-branch base and verifies both SDKs release resources.
 
 - SOW-0048 - Netdata OTEL Writer SDK Integration: closed 2026-10-31 as obsolete;
   Netdata's OTel backend no longer writes journal files.
