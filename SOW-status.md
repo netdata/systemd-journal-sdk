@@ -61,6 +61,10 @@ is `.agents/sow/SOW-status.md`; if summaries differ, the canonical ledger wins.
 
 ## Done
 
+- SOW-0181 - Boot-relative directory writer clocks: Go and Rust preserve the
+  configured boot after recovery and scope monotonic clamping to the effective
+  entry boot. Verified with synthetic crash recovery and stock journalctl.
+
 - SOW-0121 - File-Backed Journalctl Full Parity And Ship Decision: completed.
   Directional cursor integration and PR12 fixes pass three internal reviews,
   3,514 native comparisons and146 portable controls. Pushed-head native CI is

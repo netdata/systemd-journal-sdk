@@ -424,8 +424,10 @@ Current shared writer layout contract:
   writers clamp non-progressing entry realtime and same-boot monotonic values,
   including explicit zero monotonic values, forward so ingestion outputs remain
   stock-verifiable. On reopen, high-level writers seed the monotonic clamp
-  floor from the persisted chain tail only when the tail entry boot ID matches
-  the current writer boot ID.
+  floor from the persisted chain tail only when the tail boot ID matches the
+  effective entry boot. The configured boot remains the default through
+  recovery and rotation. The effective boot also supplies ENTRY metadata and
+  the indexed `_BOOT_ID` field.
 
 Current writer performance certification status:
 

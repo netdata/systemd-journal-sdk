@@ -68,7 +68,7 @@ pub struct Log {
     seqnum_id: uuid::Uuid,
     current_seqnum: u64,
     clock: RealtimeClock,
-    last_monotonic_usec: u64,
+    last_boot_clock: Option<(uuid::Uuid, u64)>,
     lifecycle_observer: Option<Arc<dyn LogLifecycleObserver>>,
     artifact_sizer: Option<Arc<dyn LogArtifactSizer>>,
     retention_on_open_applied: bool,
@@ -275,26 +275,23 @@ impl Log {
     /// - monotonic: microseconds since boot (CLOCK_MONOTONIC)
     fn capture_dual_timestamp(
         &mut self,
-        timestamp_override: Option<&EntryTimestamps>,
+        timestamps: &EntryTimestamps,
+        boot_id: uuid::Uuid,
     ) -> Result<(u64, u64)> {
-        let realtime = match timestamp_override.and_then(|ts| ts.entry_realtime_usec) {
+        let realtime = match timestamps.entry_realtime_usec {
             Some(ts) => self.clock.observe(Microseconds::new(ts)).get(),
             None => self.clock.now().get(),
         };
 
-        let desired_monotonic = timestamp_override
-            .and_then(|ts| ts.entry_monotonic_usec)
-            .ok_or_else(|| {
-                WriterError::InvalidConfig("entry monotonic timestamp is required".to_string())
-            })?;
-
-        let monotonic = if desired_monotonic > self.last_monotonic_usec {
-            desired_monotonic
-        } else {
-            self.last_monotonic_usec.saturating_add(1)
+        let desired_monotonic = timestamps.entry_monotonic_usec.ok_or_else(|| {
+            WriterError::InvalidConfig("entry monotonic timestamp is required".to_string())
+        })?;
+        let monotonic = match self.last_boot_clock {
+            Some((tail_boot, tail_monotonic)) if boot_id == tail_boot => {
+                desired_monotonic.max(tail_monotonic.saturating_add(1))
+            }
+            _ => desired_monotonic,
         };
-        self.last_monotonic_usec = monotonic;
-
         Ok((realtime, monotonic))
     }
 
@@ -358,7 +355,7 @@ impl Log {
             seqnum_id: startup.seqnum_id,
             current_seqnum: startup.current_seqnum,
             clock: startup.clock,
-            last_monotonic_usec: startup.last_monotonic_usec,
+            last_boot_clock: startup.last_boot_clock,
             lifecycle_observer,
             artifact_sizer,
             retention_on_open_applied: false,
@@ -420,7 +417,7 @@ impl Log {
     ///
     /// Overrides are safe by construction:
     /// - entry realtime is clamped to strict monotonic progression (`last + 1us` floor)
-    /// - entry monotonic is also clamped to strict monotonic progression (`last + 1us` floor)
+    /// - entry monotonic is clamped to `last + 1us` within the same boot
     pub fn write_entry_with_timestamps(
         &mut self,
         items: &[&[u8]],
@@ -437,14 +434,16 @@ impl Log {
         self.prepare_append_for_realtime(entry_realtime)?;
         let write_items = filtered_items.as_deref().unwrap_or(items);
 
-        let (realtime, monotonic) = self.capture_dual_timestamp(Some(&timestamps))?;
+        let boot_id = self.boot_id;
+        let (realtime, monotonic) = self.capture_dual_timestamp(&timestamps, boot_id)?;
         self.write_raw_entry_fields(
             write_items,
             timestamps.source_realtime_usec,
             realtime,
             monotonic,
-            self.low_level_entry_options(EntryWriteOptions::default()),
+            self.low_level_entry_options(EntryWriteOptions::default().boot_id(boot_id)),
         )?;
+        self.last_boot_clock = Some((boot_id, monotonic));
 
         let active_file = self.active_file.as_ref().unwrap();
         self.rotation_state.update(&active_file.writer);
@@ -515,14 +514,16 @@ impl Log {
         self.prepare_append_for_realtime(entry_realtime)?;
         let write_fields = filtered_fields.as_deref().unwrap_or(fields);
 
-        let (realtime, monotonic) = self.capture_dual_timestamp(Some(&timestamps))?;
+        let boot_id = options.boot_id.unwrap_or(self.boot_id);
+        let (realtime, monotonic) = self.capture_dual_timestamp(&timestamps, boot_id)?;
         self.write_structured_entry_fields(
             write_fields,
             timestamps.source_realtime_usec,
             realtime,
             monotonic,
-            self.low_level_entry_options(options),
+            self.low_level_entry_options(options.boot_id(boot_id)),
         )?;
+        self.last_boot_clock = Some((boot_id, monotonic));
 
         let active_file = self.active_file.as_ref().unwrap();
         self.rotation_state.update(&active_file.writer);
@@ -599,11 +600,21 @@ impl Log {
             None
         };
 
+        let boot_id = options.boot_id.unwrap_or(self.boot_id);
+        let mut override_field = *b"_BOOT_ID=00000000000000000000000000000000";
+        let boot_field = if boot_id == self.boot_id {
+            self.boot_id_field.as_slice()
+        } else {
+            boot_id
+                .simple()
+                .encode_lower(&mut override_field[b"_BOOT_ID=".len()..]);
+            override_field.as_slice()
+        };
         let total_items = fields.len() + 1 + usize::from(source_field.is_some());
         if total_items <= STACK_ENTRY_REF_LIMIT {
             let mut refs = [EntryField::raw(&[]); STACK_ENTRY_REF_LIMIT];
             let mut len = 0usize;
-            refs[len] = EntryField::raw(self.boot_id_field.as_slice());
+            refs[len] = EntryField::raw(boot_field);
             len += 1;
             if let Some(source_field) = source_field {
                 refs[len] = EntryField::raw(source_field);
@@ -621,7 +632,7 @@ impl Log {
             )?;
         } else {
             let mut refs = Vec::with_capacity(total_items);
-            refs.push(EntryField::raw(self.boot_id_field.as_slice()));
+            refs.push(EntryField::raw(boot_field));
             if let Some(source_field) = source_field {
                 refs.push(EntryField::raw(source_field));
             }
