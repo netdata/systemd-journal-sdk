@@ -900,7 +900,14 @@ Accepted reader API layers:
   and file and directory getters keep returning that entry. Directory readers
   report no current entry after a seek until the next successful move. Failed
   realtime-seek moves keep the seek location; unfiltered realtime search
-  returns ENTRY read errors. Live tail/EOF checks run the full refresh only
+  returns ENTRY read errors, including through the Go explorer's backward
+  realtime anchor. A cursor seek (plain or directional, forward) that finds no
+  entry at or after the cursor leaves a seek location after the last entry,
+  not an explicit tail: there is no current entry, failed next moves keep it,
+  later appends are returned, and previous returns the newest entry visible at
+  the seek. After a sequential directory read reaches EOF, the next forward
+  move polls every file again, so appends to any file are returned; the last
+  returned entry stays current until then. Live tail/EOF checks run the full refresh only
   when the header changed: Go compares the entry count and the tail
   entry-array fields, Rust compares the mapped entry count. Rust and Go mmap
   readers read the header from a mapping without a system call, Go ReadAt

@@ -15,6 +15,13 @@ pub struct DirectoryReader {
     key_position: Option<(usize, NonZeroU64)>,
     boundary: DirectoryBoundary,
     direction: Option<Direction>,
+    /// Set by a sequential forward EOF: the next forward step polls every file
+    /// again, because files before the parked one may grow.
+    poll_from_first: bool,
+    /// Set by a forward cursor seek that found no entry: reversing continues
+    /// from each file's own seek location instead of the tail, so entries
+    /// appended after the seek are not returned by previous.
+    past_end: bool,
     boot_newest: HashMap<[u8; 16], DirectoryBootNewest>,
     unique_cache: HashMap<DirectoryUniqueCacheKey, DirectoryUniqueCacheEntry>,
     unique_cache_order: VecDeque<DirectoryUniqueCacheKey>,
@@ -180,6 +187,8 @@ impl DirectoryReader {
             key_position: None,
             boundary: DirectoryBoundary::Head,
             direction: None,
+            poll_from_first: false,
+            past_end: false,
             boot_newest,
             unique_cache: HashMap::new(),
             unique_cache_order: VecDeque::new(),
@@ -194,6 +203,7 @@ impl DirectoryReader {
 
     pub fn seek_head(&mut self) {
         self.merging = false;
+        self.past_end = false;
         self.boundary = DirectoryBoundary::Head;
         self.pending_realtime_seek = None;
         self.realtime_seek_bound = None;
@@ -208,6 +218,7 @@ impl DirectoryReader {
 
     pub fn seek_tail(&mut self) {
         self.merging = false;
+        self.past_end = false;
         self.boundary = DirectoryBoundary::Tail;
         self.pending_realtime_seek = None;
         self.realtime_seek_bound = None;
@@ -222,6 +233,7 @@ impl DirectoryReader {
 
     pub fn seek_realtime(&mut self, usec: u64) {
         self.merging = false;
+        self.past_end = false;
         self.boundary = DirectoryBoundary::None;
         self.pending_realtime_seek = Some(usec);
         self.realtime_seek_bound = None;
@@ -279,8 +291,9 @@ impl DirectoryReader {
         ) {
             return Ok(false);
         }
+        let poll_from_first = std::mem::take(&mut self.poll_from_first);
         if self.can_step_sequential(direction) {
-            return self.step_sequential(direction);
+            return self.step_sequential(direction, poll_from_first);
         }
 
         self.merging = true;
@@ -353,10 +366,13 @@ impl DirectoryReader {
             return;
         }
 
+        let past_end = std::mem::take(&mut self.past_end);
         if let Some(current) = self.current_key {
             for reader in &mut self.files {
                 reader.seek_realtime(current.realtime);
             }
+        } else if past_end {
+            // Each file keeps its own past-end seek location.
         } else if direction == Direction::Forward {
             for reader in &mut self.files {
                 reader.seek_head();
@@ -581,15 +597,7 @@ impl DirectoryReader {
         let anchor = parse::directional_cursor_anchor(cursor)
             .map_err(|err| SdkError::InvalidCursor(err.to_string()))?;
         loop {
-            self.index = self.files.len();
-            self.current_key = None;
-            self.boundary = DirectoryBoundary::None;
-            self.pending_realtime_seek = None;
-            self.realtime_seek_bound = None;
-            self.reset_candidates();
-            self.direction = Some(direction);
-            self.merging = true;
-            self.recovery_changed = false;
+            self.begin_cursor_seek(direction);
             let mut best: Option<usize> = None;
             let mut exact = None;
             for i in 0..self.files.len() {
@@ -625,6 +633,7 @@ impl DirectoryReader {
                 continue;
             }
             let Some(best) = exact.or(best) else {
+                self.past_end = direction == Direction::Forward;
                 return Ok(());
             };
             let key = self.candidates[best].unwrap().key;
@@ -693,8 +702,28 @@ impl DirectoryReader {
                 return Ok(());
             }
         }
-        self.seek_tail();
+        // A seek location, not a tail: later appends to any file stay reachable.
+        self.begin_cursor_seek(Direction::Forward);
+        for reader in &mut self.files {
+            reader.park_past_end()?;
+        }
+        self.past_end = true;
         Ok(())
+    }
+
+    /// Clears the directory position for a cursor seek; the files then supply
+    /// the merge candidates.
+    fn begin_cursor_seek(&mut self, direction: Direction) {
+        self.index = self.files.len();
+        self.current_key = None;
+        self.boundary = DirectoryBoundary::None;
+        self.pending_realtime_seek = None;
+        self.realtime_seek_bound = None;
+        self.reset_candidates();
+        self.direction = Some(direction);
+        self.merging = true;
+        self.recovery_changed = false;
+        self.past_end = false;
     }
 
     pub fn enumerate_fields(&mut self) -> Result<Vec<String>> {
@@ -966,6 +995,7 @@ impl DirectoryReader {
     }
 
     fn reset_merge_state(&mut self) {
+        self.past_end = false;
         self.merging = false;
         self.index = usize::MAX;
         self.current_key = None;
@@ -986,7 +1016,7 @@ impl DirectoryReader {
         true
     }
 
-    fn step_sequential(&mut self, direction: Direction) -> Result<bool> {
+    fn step_sequential(&mut self, direction: Direction, poll_from_first: bool) -> Result<bool> {
         if self.files.is_empty() {
             self.clear_current_directory_entry();
             return Ok(false);
@@ -994,6 +1024,10 @@ impl DirectoryReader {
 
         if self.direction != Some(direction) {
             self.reset_sequential_direction(direction);
+        } else if poll_from_first && direction == Direction::Forward {
+            // Each file reader stays at its own end, so polling from the first
+            // file returns only appends.
+            self.index = 0;
         }
 
         match direction {
@@ -1041,6 +1075,7 @@ impl DirectoryReader {
             }
             self.index += 1;
         }
+        self.poll_from_first = true;
         self.finish_sequential_end()
     }
 
@@ -1114,6 +1149,7 @@ impl DirectoryReader {
     fn clear_current_directory_entry(&mut self) {
         self.index = usize::MAX;
         self.current_key = None;
+        self.past_end = false;
     }
 }
 
