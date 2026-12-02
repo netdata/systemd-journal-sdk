@@ -26,10 +26,17 @@ type DirectoryReader struct {
 	boundary          directoryBoundary
 	// keyIndex and keyPosition record the file and file position of the last
 	// returned entry, so a failed move can keep it current as libsystemd does.
-	keyIndex           int
-	keyPosition        directoryReaderPosition
-	direction          Direction
-	hasDirection       bool
+	keyIndex     int
+	keyPosition  directoryReaderPosition
+	direction    Direction
+	hasDirection bool
+	// pollFromFirst records a sequential forward EOF: the next forward step
+	// polls every file again, because files before the parked one may grow.
+	pollFromFirst bool
+	// pastEnd records a forward cursor seek that found no entry: reversing
+	// continues from each file's own seek location instead of the tail, so
+	// entries appended after the seek are not returned by previous.
+	pastEnd            bool
 	filteredCandidates bool
 	merging            bool
 	retryCopies        bool
@@ -739,6 +746,7 @@ func (dr *DirectoryReader) EnumerateFields() (map[string]struct{}, error) {
 
 func (dr *DirectoryReader) SeekHead() error {
 	dr.merging = false
+	dr.pastEnd = false
 	dr.boundary = boundaryHead
 	dr.index = -1
 	dr.realtimeSeek = nil
@@ -756,6 +764,7 @@ func (dr *DirectoryReader) SeekHead() error {
 
 func (dr *DirectoryReader) SeekTail() error {
 	dr.merging = false
+	dr.pastEnd = false
 	dr.boundary = boundaryTail
 	dr.index = -1
 	dr.realtimeSeek = nil
@@ -773,6 +782,7 @@ func (dr *DirectoryReader) SeekTail() error {
 
 func (dr *DirectoryReader) SeekRealtimeUsec(usec uint64) error {
 	dr.merging = false
+	dr.pastEnd = false
 	// A seek location has no current entry until the next successful move.
 	dr.index = -1
 	dr.boundary = boundaryNone
@@ -859,8 +869,10 @@ func (dr *DirectoryReader) stepMergedInner(direction Direction, applyFilter bool
 		dr.boundary == boundaryTail && direction == DirectionForward {
 		return false, nil
 	}
+	pollFromFirst := dr.pollFromFirst
+	dr.pollFromFirst = false
 	if dr.canStepSequential(direction, applyFilter) {
-		return dr.stepSequential(direction, applyFilter)
+		return dr.stepSequential(direction, applyFilter, pollFromFirst)
 	}
 	dr.merging = true
 retry:
@@ -930,7 +942,7 @@ func (dr *DirectoryReader) canStepSequential(direction Direction, applyFilter bo
 	return true
 }
 
-func (dr *DirectoryReader) stepSequential(direction Direction, applyFilter bool) (bool, error) {
+func (dr *DirectoryReader) stepSequential(direction Direction, applyFilter, pollFromFirst bool) (bool, error) {
 	if len(dr.files) == 0 {
 		dr.clearDirectoryPosition()
 		return false, nil
@@ -939,6 +951,10 @@ func (dr *DirectoryReader) stepSequential(direction Direction, applyFilter bool)
 		if err := dr.resetSequentialDirection(direction); err != nil {
 			return false, err
 		}
+	} else if pollFromFirst && direction == DirectionForward {
+		// Each file reader stays at its own end, so polling from the first
+		// file returns only appends.
+		dr.index = 0
 	}
 	if direction == DirectionForward {
 		return dr.stepSequentialForward(applyFilter)
@@ -946,9 +962,24 @@ func (dr *DirectoryReader) stepSequential(direction Direction, applyFilter bool)
 	return dr.stepSequentialBackward(applyFilter)
 }
 
+// parkPastEnd leaves a forward seek location after every file's last entry,
+// with no current entry, as a cursor seek that found nothing does.
+func (dr *DirectoryReader) parkPastEnd() {
+	dr.clearDirectoryPosition()
+	dr.boundary = boundaryNone
+	dr.realtimeSeek, dr.realtimeSeekBound = nil, nil
+	for _, r := range dr.files {
+		r.seekPastLast()
+	}
+	dr.resetCandidates()
+	dr.direction, dr.hasDirection, dr.merging = DirectionForward, true, true
+	dr.pastEnd = true
+}
+
 func (dr *DirectoryReader) clearDirectoryPosition() {
 	dr.index = -1
 	dr.currentKey = nil
+	dr.pastEnd = false
 }
 
 func (dr *DirectoryReader) resetSequentialDirection(direction Direction) error {
@@ -989,6 +1020,7 @@ func (dr *DirectoryReader) stepSequentialForward(applyFilter bool) (bool, error)
 		dr.index++
 	}
 	dr.finishSequentialEnd()
+	dr.pollFromFirst = true
 	return false, nil
 }
 
@@ -1081,9 +1113,12 @@ func (dr *DirectoryReader) prepareMergeDirection(direction Direction) error {
 		if err := dr.seekAllRealtime(dr.currentKey.realtime); err != nil {
 			return err
 		}
-	} else if err := dr.seekAllBoundary(direction); err != nil {
-		return err
+	} else if !dr.pastEnd {
+		if err := dr.seekAllBoundary(direction); err != nil {
+			return err
+		}
 	}
+	dr.pastEnd = false
 
 	dr.resetCandidates()
 	dr.direction = direction
@@ -1301,6 +1336,7 @@ func (dr *DirectoryReader) hasSequentialPosition() bool {
 }
 
 func (dr *DirectoryReader) resetMergeState() {
+	dr.pastEnd = false
 	dr.merging = false
 	dr.currentKey = nil
 	dr.boundary = boundaryHead

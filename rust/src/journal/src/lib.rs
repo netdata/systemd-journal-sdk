@@ -658,7 +658,17 @@ impl FileReader {
                 return Ok(());
             }
         }
-        self.seek_tail();
+        self.park_past_end()
+    }
+
+    /// Leaves a seek location after the last visible entry with no current
+    /// entry: a cursor past the end is a seek location in libsystemd, not a
+    /// tail, so later appends are still returned.
+    pub(crate) fn park_past_end(&mut self) -> Result<()> {
+        self.inner
+            .with_file(|file| self.row.clear_current_best_effort(file));
+        self.inner
+            .with_mut(|fields| fields.reader.park_past_end(fields.file))?;
         Ok(())
     }
 
