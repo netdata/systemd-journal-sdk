@@ -1806,7 +1806,9 @@ func (a *explorerAccumulator) finishHistogram(histogram *ExplorerHistogram) {
 }
 
 func (r *Reader) scanExplorerMain(query ExplorerQuery, candidates explorerCandidateSet, acc *explorerAccumulator, result *ExplorerResult, rowPayloadMode explorerRowPayloadMode, control *ExplorerControl) error {
-	r.seekForExplorer(query)
+	if err := r.seekForExplorer(query); err != nil {
+		return err
+	}
 	candidates.prepare(query.Direction)
 	var rowID, rowsSeen uint64
 	var deferred []int
@@ -1848,7 +1850,9 @@ func (r *Reader) scanExplorerMain(query ExplorerQuery, candidates explorerCandid
 }
 
 func (r *Reader) scanExplorerCombined(query ExplorerQuery, candidates explorerCandidateSet, acc *explorerAccumulator, result *ExplorerResult, includeFacets bool, rowPayloadMode explorerRowPayloadMode, control *ExplorerControl) error {
-	r.seekForExplorer(query)
+	if err := r.seekForExplorer(query); err != nil {
+		return err
+	}
 	candidates.prepare(query.Direction)
 	mode := combinedScanMode{includeMain: queryNeedsMainPass(query), includeFacets: includeFacets}
 	var rowID, rowsSeen uint64
@@ -1934,7 +1938,9 @@ func applyCombinedDeferredValues(query ExplorerQuery, acc *explorerAccumulator, 
 }
 
 func (r *Reader) scanExplorerFacet(query ExplorerQuery, candidates explorerCandidateSet, acc *explorerAccumulator, stats *ExplorerStats, control *ExplorerControl) error {
-	r.seekForExplorer(query)
+	if err := r.seekForExplorer(query); err != nil {
+		return err
+	}
 	candidates.prepare(query.Direction)
 	needsFTS := queryHasFTS(query)
 	deferApply := query.AfterRealtimeUsec != nil || query.BeforeRealtimeUsec != nil || needsFTS
@@ -2268,37 +2274,36 @@ func (r *Reader) currentExplorerRow(realtimeUsec uint64, stats *ExplorerStats, r
 	return ExplorerRow{RealtimeUsec: realtimeUsec, Cursor: cursor, Payloads: payloads}, nil
 }
 
-func (r *Reader) seekForExplorer(query ExplorerQuery) {
+func (r *Reader) seekForExplorer(query ExplorerQuery) error {
 	anchor := query.Anchor
 	if !query.StopWhenRowsFull {
 		anchor = DefaultExplorerAnchor()
 	}
 	if query.Direction == DirectionBackward {
-		r.seekForExplorerBackward(query, anchor)
-		return
+		return r.seekForExplorerBackward(query, anchor)
 	}
 	r.seekForExplorerForward(query, anchor)
+	return nil
 }
 
-func (r *Reader) seekForExplorerBackward(query ExplorerQuery, anchor ExplorerAnchor) {
+func (r *Reader) seekForExplorerBackward(query ExplorerQuery, anchor ExplorerAnchor) error {
 	switch anchor.Kind {
 	case ExplorerAnchorRealtime:
-		r.seekExplorerBackwardRealtime(anchor.RealtimeUsec)
+		return r.seekExplorerBackwardRealtime(anchor.RealtimeUsec)
 	case ExplorerAnchorHead:
 		_ = r.SeekHead()
-	case ExplorerAnchorTail:
-		r.seekExplorerBackwardTail(query)
+		return nil
 	default:
-		r.seekExplorerBackwardTail(query)
+		return r.seekExplorerBackwardTail(query)
 	}
 }
 
-func (r *Reader) seekExplorerBackwardTail(query ExplorerQuery) {
+func (r *Reader) seekExplorerBackwardTail(query ExplorerQuery) error {
 	if query.BeforeRealtimeUsec != nil {
-		r.seekExplorerBackwardRealtime(saturatingAdd(*query.BeforeRealtimeUsec, query.RealtimeSlackUsec))
-		return
+		return r.seekExplorerBackwardRealtime(saturatingAdd(*query.BeforeRealtimeUsec, query.RealtimeSlackUsec))
 	}
 	_ = r.SeekTail()
+	return nil
 }
 
 func (r *Reader) seekForExplorerForward(query ExplorerQuery, anchor ExplorerAnchor) {
@@ -2322,13 +2327,13 @@ func (r *Reader) seekExplorerForwardHead(query ExplorerQuery) {
 	_ = r.SeekHead()
 }
 
-func (r *Reader) seekExplorerBackwardRealtime(usec uint64) {
+func (r *Reader) seekExplorerBackwardRealtime(usec uint64) error {
 	r.clearCurrentEntryState()
 	r.edge = edgeNone
 	idx, err := r.firstRealtimeIndexAtOrAfter(usec)
 	if err != nil {
 		r.entryIndex = -1
-		return
+		return err
 	}
 	if idx >= len(r.entryOffsets) {
 		r.entryIndex = len(r.entryOffsets)
@@ -2336,6 +2341,7 @@ func (r *Reader) seekExplorerBackwardRealtime(usec uint64) {
 		r.entryIndex = idx + 1
 	}
 	r.realtimeSeek = nil
+	return nil
 }
 
 type combinedScanMode struct {
