@@ -1,6 +1,6 @@
 # SOW Status
 
-Last updated: 2026-11-01
+Last updated: 2026-12-02
 
 This root file is a short convenience index. The canonical detailed SOW ledger
 is `.agents/sow/SOW-status.md`; if summaries differ, the canonical ledger wins.
@@ -37,6 +37,11 @@ is `.agents/sow/SOW-status.md`; if summaries differ, the canonical ledger wins.
 
 - SOW-0045, SOW-0071, SOW-0123 and SOW-0137: completed 2026-11-01; details
   in the canonical ledger.
+- SOW-0045 and SOW-0071: completed 2026-11-01; details in the canonical
+  ledger.
+- SOW-0180 - Journal writer failed-constructor cleanup: completed.
+  Ports the Go fix to the SDK default-branch base and verifies both SDKs release resources.
+
 - SOW-0121 - File-Backed Journalctl Full Parity And Ship Decision: completed.
   Directional cursor integration and PR12 fixes pass three internal reviews,
   3,514 native comparisons and146 portable controls. Pushed-head native CI is
