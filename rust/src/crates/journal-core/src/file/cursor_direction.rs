@@ -262,11 +262,12 @@ impl JournalCursor {
                 }
                 continue;
             }
-            self.set_location(match offset {
-                Some(offset) => Location::ResolvedEntry(offset),
-                None if direction == Direction::Forward => Location::Tail,
-                None => Location::Head,
-            });
+            match offset {
+                Some(offset) => self.set_location(Location::ResolvedEntry(offset)),
+                // A seek location, not a tail: later appends stay reachable.
+                None if direction == Direction::Forward => self.park_past_end(file)?,
+                None => self.set_location(Location::Head),
+            }
             return Ok(offset.is_some());
         }
     }
