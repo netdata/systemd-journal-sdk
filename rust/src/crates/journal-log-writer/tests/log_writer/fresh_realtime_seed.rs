@@ -134,3 +134,23 @@ fn fresh_seed_outside_systemd_realtime_range_is_rejected() {
     let bounds = realtime_bounds(&dir);
     assert_eq!(bounds, vec![(1, (1 << 55) - 1, (1 << 55) - 1)]);
 }
+
+#[test]
+fn empty_eager_file_keeps_fresh_seed() {
+    let dir = TempDir::new().unwrap();
+    let config = test_config().with_fresh_realtime_seed_usec(PAST);
+    let log = Log::new(
+        dir.path(),
+        config.clone().with_open_mode(LogOpenMode::Eager),
+    )
+    .unwrap();
+    log.close().unwrap();
+
+    // The zero-entry file has no tail realtime, so the seed stays the floor.
+    let mut log = Log::new(dir.path(), config).unwrap();
+    write_at(&mut log, b"MESSAGE=below the seed", PAST - 10);
+    log.close().unwrap();
+
+    let tails: Vec<u64> = realtime_bounds(&dir).iter().map(|b| b.2).collect();
+    assert_eq!(tails.iter().max(), Some(&(PAST + 1)));
+}

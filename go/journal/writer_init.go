@@ -45,7 +45,7 @@ func normalizeOptions(opts Options) (Options, error) {
 	if opts.HeadSeqnum == 0 {
 		opts.HeadSeqnum = 1
 	}
-	maxFileSize := normalizeJournalMaxFileSize(opts.MaxFileSize, opts.Compact)
+	maxFileSize := normalizeJournalMaxFileSize(opts.MaxFileSize)
 	if opts.MaxFileSize == 0 {
 		opts.MaxFileSize = maxFileSize
 	}
