@@ -328,7 +328,7 @@ func NewLog(dir string, config LogConfig) (*Log, error) {
 
 	if config.RootRetention {
 		l.retention = cloneRetentionPolicy(config.RetentionPolicy)
-		l.rotation = deriveRotationPolicy(l.rootRotation, l.retention, l.options.Compact)
+		l.rotation = deriveRotationPolicy(l.rootRotation, l.retention)
 	}
 	if config.FreshRealtimeSeedUsec != nil {
 		// An existing chain tail overwrites this in openExistingChain.
@@ -376,7 +376,7 @@ func prepareNewLogConfig(dir string, config LogConfig) (preparedLogConfig, error
 		return preparedLogConfig{}, err
 	}
 	source := normalizedLogSource(config.Source)
-	rotation := deriveRotationPolicy(config.RotationPolicy, config.RetentionPolicy, config.Options.Compact)
+	rotation := deriveRotationPolicy(config.RotationPolicy, config.RetentionPolicy)
 	options := config.Options
 	options.FieldNamePolicy = logWriterFieldNamePolicy(config.Options.FieldNamePolicy)
 	opts, err := normalizeRotatedLogOptions(options, rotation, config.IdentityMode)
@@ -1214,14 +1214,14 @@ func validateRotationPolicy(policy RotationPolicy) error {
 	return nil
 }
 
-func deriveRotationPolicy(rotation RotationPolicy, retention RetentionPolicy, compact bool) RotationPolicy {
+func deriveRotationPolicy(rotation RotationPolicy, retention RetentionPolicy) RotationPolicy {
 	resolved := rotation
 	if resolved.MaxFileSize == nil && retention.MaxBytes != nil {
 		size := *retention.MaxBytes / derivedRotationFraction
 		if size == 0 {
 			size = 1
 		}
-		size = normalizeJournalMaxFileSize(size, compact)
+		size = normalizeJournalMaxFileSize(size)
 		resolved.MaxFileSize = &size
 	}
 	if resolved.MaxDuration == nil && retention.MaxAge != nil {
