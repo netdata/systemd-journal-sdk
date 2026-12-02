@@ -5,7 +5,12 @@ use journal_core::file::{Direction, EntryWriteOptions};
 fn log_preserves_monotonic_floor_for_interleaved_boots() {
     let boot_a = uuid::Uuid::from_bytes([0xa; 16]);
     let boot_b = uuid::Uuid::from_bytes([0xb; 16]);
-    for (max_entries, reopen) in [(None, false), (Some(1), false), (Some(1), true)] {
+    for (max_entries, reopen, missing_tail_boot) in [
+        (None, false, false),
+        (Some(1), false, false),
+        (Some(1), true, false),
+        (Some(1), true, true),
+    ] {
         let dir = TempDir::new().unwrap();
         let mut config = test_config()
             .with_boot_id(boot_a)
@@ -19,8 +24,14 @@ fn log_preserves_monotonic_floor_for_interleaved_boots() {
         let mut log = Log::new(dir.path(), config.clone()).unwrap();
         append_boot(&mut log, Some(boot_a), 100, 1);
         append_boot(&mut log, Some(boot_b), 1, 2);
+        let mut modified_archive = None;
         if reopen {
             log.close().unwrap();
+            if missing_tail_boot {
+                let path = journal_file_paths(&dir).pop().unwrap();
+                clear_tail_boot_id(&path);
+                modified_archive = Some(path);
+            }
             log = Log::new(dir.path(), config).unwrap();
         }
         append_boot(&mut log, None, 20, 3);
@@ -29,7 +40,9 @@ fn log_preserves_monotonic_floor_for_interleaved_boots() {
         let boot_payload = format!("_BOOT_ID={}", boot_a.simple());
         let mut found = false;
         for path in journal_file_paths(&dir) {
-            verify_journalctl_file(&path);
+            if modified_archive.as_ref() != Some(&path) {
+                verify_journalctl_file(&path);
+            }
             let file = JournalFile::<Mmap>::open(&File::from_path(&path).unwrap(), 4096).unwrap();
             let bytes = boot_payload.as_bytes();
             let Some(data) = file.find_data_offset(file.hash(bytes), bytes).unwrap() else {
@@ -53,9 +66,16 @@ fn log_preserves_monotonic_floor_for_interleaved_boots() {
         }
         assert!(
             found,
-            "boot A seek after interleaving, limit={max_entries:?}, reopen={reopen}"
+            "boot A seek after interleaving, limit={max_entries:?}, reopen={reopen}, missing_tail_boot={missing_tail_boot}"
         );
     }
+}
+
+fn clear_tail_boot_id(path: &Path) {
+    const TAIL_BOOT_ID_OFFSET: u64 = 56;
+    let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.seek(SeekFrom::Start(TAIL_BOOT_ID_OFFSET)).unwrap();
+    file.write_all(uuid::Uuid::nil().as_bytes()).unwrap();
 }
 
 fn append_boot(log: &mut Log, boot: Option<uuid::Uuid>, monotonic: u64, sequence: u64) {

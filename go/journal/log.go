@@ -237,6 +237,7 @@ type Log struct {
 	lastRealtime    uint64
 	lastMonotonic   uint64
 	lastBootID      UUID
+	hasTailEntry    bool
 }
 
 func (l *Log) writable() error {
@@ -452,9 +453,14 @@ func (l *Log) applyChainTailState(state chainState, explicitHeadSeqnum, explicit
 	if !explicitSeqnumID {
 		l.options.SeqnumID = state.seqnumID
 	}
-	l.lastRealtime = state.tailRealtime
-	l.lastBootID = state.tailBootID
-	l.lastMonotonic = state.tailMonotonic
+	l.setTailClock(state.tailBootID, state.tailRealtime, state.tailMonotonic, state.tailSeqnum > 0)
+}
+
+func (l *Log) setTailClock(bootID UUID, realtime, monotonic uint64, hasEntry bool) {
+	l.lastBootID = bootID
+	l.lastRealtime = realtime
+	l.lastMonotonic = monotonic
+	l.hasTailEntry = hasEntry
 }
 
 func (l *Log) openStrictChainActive(state chainState) error {
@@ -537,9 +543,7 @@ func (l *Log) replaceActiveFile(path string) error {
 	if header.nEntries > 0 && header.tailEntrySeqnum >= currentTail {
 		l.options.SeqnumID = header.seqnumID
 		l.options.HeadSeqnum = header.tailEntrySeqnum + 1
-		l.lastBootID = header.tailEntryBootID
-		l.lastRealtime = header.tailEntryRealtime
-		l.lastMonotonic = header.tailEntryMonotonic
+		l.setTailClock(header.tailEntryBootID, header.tailEntryRealtime, header.tailEntryMonotonic, true)
 	}
 
 	return l.disposeActiveFile(path)
@@ -582,9 +586,7 @@ func (l *Log) attachOpenedWriter(w *Writer) {
 	l.options.SeqnumID = w.header.seqnumID
 	l.options.HeadSeqnum = w.nextSeqnum
 	l.entriesInFile = int(w.header.nEntries)
-	l.lastBootID = w.header.tailEntryBootID
-	l.lastRealtime = w.header.tailEntryRealtime
-	l.lastMonotonic = w.header.tailEntryMonotonic
+	l.setTailClock(w.header.tailEntryBootID, w.header.tailEntryRealtime, w.header.tailEntryMonotonic, true)
 }
 
 func (l *Log) discardEmptyOpenedWriter(w *Writer) error {
@@ -924,9 +926,8 @@ func (l *Log) rotate(entryOpts EntryOptions) error {
 func (l *Log) captureAppendState() {
 	l.options.HeadSeqnum = l.writer.nextSeqnum
 	l.entriesInFile = int(l.writer.header.nEntries)
-	l.lastBootID = l.writer.header.tailEntryBootID
-	l.lastRealtime = l.writer.header.tailEntryRealtime
-	l.lastMonotonic = l.writer.header.tailEntryMonotonic
+	header := &l.writer.header
+	l.setTailClock(header.tailEntryBootID, header.tailEntryRealtime, header.tailEntryMonotonic, true)
 }
 
 func (l *Log) archiveActive() (string, error) {

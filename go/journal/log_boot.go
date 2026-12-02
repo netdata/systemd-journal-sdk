@@ -7,11 +7,11 @@ import (
 )
 
 func (l *Log) bootMonotonicFloor(bootID UUID) (uint64, bool, error) {
+	if !l.hasTailEntry {
+		return 0, false, nil
+	}
 	if l.lastBootID == bootID {
 		return l.lastMonotonic, true, nil
-	}
-	if isZeroUUID(l.lastBootID) {
-		return 0, false, nil
 	}
 
 	// The active segment is newest. Look up only this boot's posting rather
@@ -27,7 +27,7 @@ func (l *Log) bootMonotonicFloor(bootID UUID) (uint64, bool, error) {
 
 func (w *Writer) indexedBootMonotonic(bootID UUID) (uint64, bool, error) {
 	// Borrow the open file for the lookup. The accessor does not own it.
-	accessor, _, err := newReaderAccessor(w.file, ReaderOptions{AccessMode: ReaderAccessReadAt})
+	accessor, _, err := newReaderAccessor(w.file, DefaultReaderOptions())
 	if err != nil {
 		return 0, false, err
 	}
@@ -60,7 +60,7 @@ func (l *Log) archivedBootMonotonic(bootID UUID) (uint64, bool, error) {
 		return files[i].headSeqnum > files[j].headSeqnum
 	})
 	for _, file := range files {
-		r, err := openFileWithPolicy(file.path, ReaderOptions{AccessMode: ReaderAccessReadAt}, false, false)
+		r, err := openFileWithPolicy(file.path, DefaultReaderOptions(), false, false)
 		if err != nil {
 			// Chain discovery also ignores historical files it cannot read.
 			continue

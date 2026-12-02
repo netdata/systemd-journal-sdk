@@ -425,8 +425,9 @@ Current shared writer layout contract:
   High-level Rust and Go `Log` writers advance non-progressing realtime and
   monotonic values, including explicit zero monotonic values. The monotonic
   floor is the latest entry for the effective boot in the retained chain across
-  interleaving, rotation, and reopen. A boot with no entry in the chain uses the
-  supplied monotonic timestamp. The configured boot remains the default
+  interleaving, rotation, and reopen. A missing tail boot ID still permits a
+  floor lookup in the retained boot index. A boot with no entry in the chain
+  uses the supplied monotonic timestamp. The configured boot remains the default
   through recovery and rotation. The effective boot also supplies ENTRY
   metadata and the indexed `_BOOT_ID` field.
 

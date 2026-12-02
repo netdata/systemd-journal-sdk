@@ -26,7 +26,8 @@ Existing patterns to reuse: Existing chain selection and sequence recovery, time
 
 Risk and blast radius: Netdata SNMP and DEM consume the Go SDK. Runtime callers with explicit boot overrides must retain those overrides. Avoid extra filesystem reads or heap allocation on append for ordinary configured-boot entries.
 
-Sensitive data handling plan: Synthetic identities, timestamps and temp files. No live journal or identifying values.
+Sensitive data handling plan:
+Use synthetic identities, timestamps and temporary files. Use no live journals or identifying values.
 
 Implementation plan: Add public writer regressions. Separate the configured boot, tail clock and actual entry boot in both languages. Verify README/spec descriptions and backport the fix to the Netdata pin lineage.
 
@@ -77,7 +78,8 @@ Artifact maintenance gate: Updated the Go and Rust writer READMEs and product-sc
 
 Follow-up mapping: PR #25137 tracks consumer integration and validation.
 
-Sensitive data gate: Synthetic data only.
+Sensitive data gate:
+Validated using synthetic data only.
 
 ## Outcome
 
@@ -125,3 +127,85 @@ race tests, all 108 Rust log-writer tests and the doctest, and stock journalctl
 261.3 verification of Go and Rust interleaved-boot files. The SDK SOW audit
 passed. Codacy's linked analyzer findings on the original PR head were limited
 to test code. This SDK PR follow-up leaves the verified Netdata pin unchanged.
+
+
+## Regression - 2026-12-03
+
+User approved SDK PR #30's three open review fixes, Go/Rust parity validation,
+push, and individual replies and resolutions. The verified Netdata PR #25137
+backport must stay at `5eea9cd06f336bced8addfc9d041d136ec4595c1`. No new broad
+review rounds.
+
+Pre-implementation gate: ready. At netdata/systemd-journal-sdk @
+3f66bcb26d2d9699bfeac420bcf4e8638dbdda30, go/journal/log_boot.go:9 skips indexed
+history when the saved boot ID is zero. A synthetic retained journal with this
+header condition is readable and has a boot A posting at 100. The normal Go
+reopen appends 20, and a scratch probe allowing the lookup appends 101. Rust
+already models a recovered tail separately from its boot ID in
+rust/src/crates/journal-log-writer/src/log/chain.rs:240 and uses mmap in
+rust/src/crates/journal-log-writer/src/log/boot.rs:29. Go explicitly chooses the
+positioned-read reader at go/journal/log_boot.go:30 and :63. A cold read-only
+lookup can copy a 32 MiB window. The interleaved Go regression at
+go/journal/log_interleaved_boot_test.go:39 also runs any installed journalctl
+against a compact file, including releases that cannot read that format.
+
+Implement an explicit Go tail-entry presence marker and keep the adjacent
+same-boot fast path. Open both Go posting lookup paths with the existing
+mmap-first fallback mode. Exercise missing tail boot metadata and indexed floor
+for both languages, then run Go and Rust writer tests, real old and current
+stock journalctl where available, and mapped-access evidence on the boot-switch
+path. Keep the Go SDK assertions independent from the optional compatible
+stock journalctl check. Preserve format, sequence, realtime, retention, writer
+exclusion, low-level paths, and the backport. The synthetic fixture changes only
+the archive's tail boot ID and does not model a specific native failure mode.
+Update the product spec and SOW ledgers, then audit and close the SOW. The
+existing public writer docs already describe the latest retained per-boot entry
+as the floor. No new dependency, skill or project rule is needed.
+
+
+Validation and self-review:
+
+- The new Go subcase fails when the original zero-boot guard is restored
+  because the third entry is absent from the monotonic seek at 101. The same
+  indexed test passes in Go and Rust with a cleared tail boot ID, with actual
+  ENTRY clock, identity and sequence asserted. The active, rotated and
+  normal reopened controls also pass. Rust runtime code already falls back
+  from a recovered nil boot ID and uses mmap, so only its regression changed.
+- Both Go posting lookups now use the SDK default mmap-first mode. An identical
+  benchmark helper on a synthetic 64 MiB active segment used approximately
+  32 MiB/op with forced positioned reads and 1,496 B/op with mmap. The paired
+  samples ran about 2.4–2.9 ms/op and 0.33–0.47 ms/op on macOS/arm64. The
+  allocation evidence applies to that workload size and the active lookup.
+  The same-boot and empty-history checks still avoid indexed I/O.
+- The full Go journal race suite and Go vet passed on macOS. Pure-Go Linux
+  arm64 and Windows amd64 journal test binaries built. The unprivileged
+  Linux Rust 1.91 writer suite passed 108 tests and one doctest. Target reuse
+  first surfaced stale local artifacts, and the fresh build used an
+  unprivileged account for the remove-permission test.
+- Native journalctl 249.11 rejected the baseline compact test files with
+  `Protocol not supported`. The updated test passed all SDK assertions and
+  skipped only the four external verifier subtests with 249.11. With stock
+  journalctl 261.3, the Go and Rust interleaving regressions verified each
+  unmodified file. The deliberately altered archive is used for SDK recovery
+  coverage. No journalctl rewrite parity is claimed.
+- Reference audit: searched `git grep -n -E 'tailBootID|last_boot_clock|indexedBootMonotonic|boot_monotonic_floor|requireCompactJournalctl' -- go/journal/log*.go rust/src/crates/journal-log-writer/src`.
+  Verified Go's chain recovery, replacement, attachment and committed append
+  update the clock together. Rust already carries tail presence independently.
+  Retained the existing archive scope and adjacent-tail shortcut. The package
+  test helper gates the new compact verifier without changing other tests.
+- Traceable source: systemd/systemd @ v251,
+  src/libsystemd/sd-journal/journal-def.h:136 and
+  src/libsystemd/sd-journal/journal-file.c:386, and systemd/systemd @ v252,
+  src/libsystemd/sd-journal/journal-def.h:150.
+- Artifact maintenance: the product spec now names missing-tail recovery.
+  Existing public writer docs already describe the effective-boot floor.
+  The SOW ledgers record this follow-up. Instructions, skills and generated
+  artifacts have no changes. Codacy's four prior annotations at this head
+  affected test code only. Three are size or complexity thresholds. The
+  fourth flags `current_exe()` used only to launch a synthetic test process.
+  No further changes are needed for those annotations in this SOW.
+- Sensitive data gate: used only temporary journals with synthetic boot IDs
+  and payloads. The verified Netdata backport stays at
+  `5eea9cd06f336bced8addfc9d041d136ec4595c1`.
+
+Project audit: the active SOW validation reported SOW initialization complete and clean.

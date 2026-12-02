@@ -1,6 +1,6 @@
 # SOW Status
 
-Last updated: 2026-12-02
+Last updated: 2026-12-03
 
 ## Backlog Order
 
@@ -79,7 +79,9 @@ order; the user may reorder it.
 
 - SOW-0181 - Boot-relative directory writer clocks: Go and Rust preserve the
   configured boot after recovery and scope monotonic clamping to the effective
-  entry boot. Verified with synthetic crash recovery and stock journalctl.
+  entry boot. The PR #30 follow-up recovered the boot floor when tail
+  metadata is missing, enabled Go's mmap-first lookup, and gated compact
+  verification on tool support. Both SDKs and stock verification passed.
 
 - SOW-0048 - Netdata OTEL Writer SDK Integration: closed 2026-10-31 as obsolete;
   Netdata's OTel backend no longer writes journal files.
