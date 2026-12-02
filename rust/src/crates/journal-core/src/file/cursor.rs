@@ -25,6 +25,11 @@ pub struct JournalCursor {
     pub location: Location,
     pub filter_expr: Option<FilterExpr>,
     pub array_cursor: Option<offset_array::Cursor>,
+    /// Set by a cursor seek past the last entry: the location rests on the
+    /// last entry without making it current, so forward movement returns later
+    /// appends and backward movement returns that entry, as libsystemd's seek
+    /// location does.
+    past_end: bool,
 }
 
 impl JournalCursor {
@@ -34,12 +39,14 @@ impl JournalCursor {
             location: Location::Head,
             filter_expr: None,
             array_cursor: None,
+            past_end: false,
         }
     }
 
     pub fn set_location(&mut self, location: Location) {
         self.location = location;
         self.array_cursor = None;
+        self.past_end = false;
         if matches!(location, Location::ResolvedEntry(_)) {
             if let Some(filter) = &mut self.filter_expr {
                 filter.invalidate_position();
@@ -66,11 +73,33 @@ impl JournalCursor {
         journal_file: &JournalFile<M>,
         direction: Direction,
     ) -> Result<bool> {
+        // Movement resolves from the parked entry; only a failed move keeps the
+        // past-end location.
+        let past_end = std::mem::take(&mut self.past_end);
+        if past_end && direction == Direction::Backward {
+            return Ok(true);
+        }
         let result = self.step_inner(journal_file, direction);
         if matches!(result, Ok(true)) {
             return Ok(true);
         }
-        self.step_recovery(journal_file, direction, result)
+        let result = self.step_recovery(journal_file, direction, result);
+        if !matches!(result, Ok(true)) {
+            self.past_end = past_end;
+        }
+        result
+    }
+
+    /// Leaves a seek location after the last visible entry, with no current
+    /// entry. An empty population leaves the head, which behaves the same.
+    pub fn park_past_end<M: MemoryMap>(&mut self, journal_file: &JournalFile<M>) -> Result<()> {
+        self.set_location(Location::Tail);
+        if self.step(journal_file, Direction::Backward)? {
+            self.past_end = true;
+        } else {
+            self.set_location(Location::Head);
+        }
+        Ok(())
     }
 
     #[cold]
@@ -124,6 +153,9 @@ impl JournalCursor {
     }
 
     pub fn position(&self) -> Result<NonZeroU64> {
+        if self.past_end {
+            return Err(JournalError::UnsetCursor);
+        }
         match self.location {
             Location::ResolvedEntry(entry_offset) => Ok(entry_offset),
             _ => Err(JournalError::UnsetCursor),
