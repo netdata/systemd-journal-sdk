@@ -239,25 +239,11 @@ impl OwnedChain {
         }
     }
 
-    pub(super) fn tail_monotonic_for_boot(
-        &self,
-        boot_id: Uuid,
-        include_active: bool,
-    ) -> Result<Option<u64>> {
-        let Some(tail) = self.tail_state(include_active)? else {
-            return Ok(None);
-        };
-
-        if tail.tail_boot_id != boot_id {
-            return Ok(None);
-        }
-
-        let monotonic = tail.tail_monotonic;
-        if monotonic == 0 || !journal_core::file::valid_monotonic(monotonic) {
-            Ok(None)
-        } else {
-            Ok(Some(monotonic))
-        }
+    pub(super) fn tail_boot_clock(&self, include_active: bool) -> Result<Option<(Uuid, u64)>> {
+        Ok(self
+            .tail_state(include_active)?
+            .filter(|tail| tail.tail_seqnum > 0)
+            .map(|tail| (tail.tail_boot_id, tail.tail_monotonic)))
     }
 
     fn tail_state(&self, include_active: bool) -> Result<Option<TailState>> {
