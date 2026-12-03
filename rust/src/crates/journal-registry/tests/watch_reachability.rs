@@ -108,3 +108,26 @@ fn unwatching_symlinked_child_forgets_its_files_under_watched_parent() {
     // The parent's scan does not follow the symlink, so nothing covers it.
     assert!(!registered_paths(&registry).contains(&link.join("system.journal")));
 }
+
+/// A watched child removed on disk must not make later watches and unwatches
+/// of other directories fail.
+#[test]
+fn deleted_child_does_not_block_unrelated_watch() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a");
+    let c = a.join("c");
+    let other = dir.path().join("other");
+    std::fs::create_dir_all(&c).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let (monitor, _events) = Monitor::new().unwrap();
+    let registry = Registry::new(monitor);
+    registry.watch_directory(a.to_str().unwrap()).unwrap();
+    registry.watch_directory(c.to_str().unwrap()).unwrap();
+    std::fs::remove_dir(&c).unwrap();
+    let watched = registry.watch_directory(other.to_str().unwrap());
+    assert!(watched.is_ok(), "{:?}", watched.err());
+    let unwatched = registry.unwatch_directory(other.to_str().unwrap());
+    assert!(unwatched.is_ok(), "{:?}", unwatched.err());
+    let unwatched = registry.unwatch_directory(c.to_str().unwrap());
+    assert!(unwatched.is_ok(), "{:?}", unwatched.err());
+}
