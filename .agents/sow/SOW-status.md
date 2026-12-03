@@ -83,6 +83,9 @@ order; the user may reorder it.
   metadata is missing, enabled Go's mmap-first lookup, and gated compact
   verification on tool support. Both SDKs and stock verification passed.
 
+- SOW-0180 - Journal writer failed-constructor cleanup: completed.
+  Ports the Go fix to the SDK default-branch base and verifies both SDKs release resources.
+
 - SOW-0048 - Netdata OTEL Writer SDK Integration: closed 2026-10-31 as obsolete;
   Netdata's OTel backend no longer writes journal files.
 - SOW-0049 / SOW-0050 - Netdata reader integration and vendored removal: closed

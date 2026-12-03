@@ -209,3 +209,22 @@ Validation and self-review:
   `5eea9cd06f336bced8addfc9d041d136ec4595c1`.
 
 Project audit: the active SOW validation reported SOW initialization complete and clean.
+
+## Master integration - 2026-12-03
+
+The user requested resolving SDK PR #30 against master after SDK PR #29
+merged. The merge preview between SDK PR #30 at `d3783df` and master at
+`9d08e16` identified two conflicts in the SOW status indexes. Each branch
+added a distinct completed SOW at the same position. Keep both records and
+the newer date. The automatic merge of the Go constructor, Rust test
+registration, API reference and product spec must preserve both features.
+Verify the combined SDK with the Linux constructor-cleanup and boot-recovery
+regressions, the Rust writer suite, and the SOW audit. Use synthetic journals
+only. Publish as a merge commit and keep the verified Netdata backport ref.
+
+Both indexes retain SOW-0180 and SOW-0181. The source and spec match the
+automatic merge. Linux Go race tests for failed constructor cleanup,
+recovered active clocks and interleaved boots passed, as did Go vet. The
+unprivileged Linux Rust writer suite passed 109 tests and one doctest. Stock
+journalctl 261.3 verified the Go and Rust regression output. The SOW audit
+reported a clean result. No dependency or consumer pin changed.

@@ -67,6 +67,9 @@ is `.agents/sow/SOW-status.md`; if summaries differ, the canonical ledger wins.
   metadata is missing, enabled Go's mmap-first lookup, and gated compact
   verification on tool support. Both SDKs and stock verification passed.
 
+- SOW-0180 - Journal writer failed-constructor cleanup: completed.
+  Ports the Go fix to the SDK default-branch base and verifies both SDKs release resources.
+
 - SOW-0121 - File-Backed Journalctl Full Parity And Ship Decision: completed.
   Directional cursor integration and PR12 fixes pass three internal reviews,
   3,514 native comparisons and146 portable controls. Pushed-head native CI is

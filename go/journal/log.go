@@ -282,8 +282,9 @@ type chainState struct {
 
 // NewLog creates a high-level directory writer. Files are stored below
 // dir/<machine-id>/ using Netdata-compatible chain naming by default, with
-// opt-in strict systemd active naming through StrictSystemdNaming.
-func NewLog(dir string, config LogConfig) (*Log, error) {
+// opt-in strict systemd active naming through StrictSystemdNaming. On error,
+// NewLog releases any writer resources it acquired before returning.
+func NewLog(dir string, config LogConfig) (_ *Log, openErr error) {
 	prepared, err := prepareNewLogConfig(dir, config)
 	if err != nil {
 		return nil, err
@@ -319,6 +320,15 @@ func NewLog(dir string, config LogConfig) (*Log, error) {
 		fieldNamePolicy:           prepared.logFieldPolicy,
 		entriesInFile:             0,
 	}
+	defer func() {
+		if openErr == nil || l.writer == nil {
+			return
+		}
+		// Construction never handed ownership of this writer to the caller.
+		if err := l.writer.release(); err != nil {
+			openErr = errors.Join(openErr, err)
+		}
+	}()
 
 	if config.RootRetention {
 		l.retention = cloneRetentionPolicy(config.RetentionPolicy)
@@ -334,11 +344,6 @@ func NewLog(dir string, config LogConfig) (*Log, error) {
 	}
 	if l.rootRetention {
 		if _, err := l.maintainRootRetention(time.Now(), true); errors.Is(err, ErrWriterFailed) {
-			if l.writer != nil {
-				err = errors.Join(err, l.writer.Close())
-				l.writer = nil
-				l.retentionWriter = nil
-			}
 			return nil, err
 		}
 		l.retentionWriter = l.writer
