@@ -31,20 +31,24 @@ order; the user may reorder it.
 15. SOW-0167 - Go reader eager entry-array load.
 16. SOW-0168 - journalctl follow wait and error parity (decided 2026-11-03:
     cheap polling first).
-17. SOW-0170 - Rust rewrite of Netdata systemd-journal.plugin (tracked; not
+17. SOW-0177 - Report the validated sealed range from verification (tracked
+    2026-11-08 from SOW-0176; needs a public API decision).
+18. SOW-0183 - Rust derived rotation size single owner (tracked 2026-12-02;
+    after the stacked PRs merge).
+19. SOW-0182 - Rust last visible entry without collecting all offsets (tracked
+    2026-12-02; after the stacked PRs merge).
+20. SOW-0170 - Rust rewrite of Netdata systemd-journal.plugin (tracked; not
     now, by user decision 2026-11-03).
-18. SOW-0171 - Continue sealing when reopening a sealed file (tracked; SOW-0156
+21. SOW-0171 - Continue sealing when reopening a sealed file (tracked; SOW-0156
     decision N1, 2026-11-03).
-19. SOW-0172 - Rust Log fails late on a relative directory (completed
+22. SOW-0172 - Rust Log fails late on a relative directory (completed
     2026-11-04, option A).
-20. SOW-0173 - Rust Registry skips files under a relative directory (completed
+23. SOW-0173 - Rust Registry skips files under a relative directory (completed
     2026-11-05, option A).
-21. SOW-0174 - Rust Registry unwatch leaves files when the directory key
+24. SOW-0174 - Rust Registry unwatch leaves files when the directory key
     differs (completed 2026-11-06, options A and 2B).
-22. SOW-0175 - Split the journalctl rewrites by responsibility (tracked by user
+25. SOW-0175 - Split the journalctl rewrites by responsibility (tracked by user
     decision 2026-11-07; after SOW-0097).
-23. SOW-0176 - Single ownership follow-ups: open decisions 8 and 9, I7 and
-    divergences found in SOW-0097 (needs user decisions).
 
 ## Current
 
@@ -77,11 +81,14 @@ None.
   by user decision.
 - SOW-0171 - Continue Sealing When Reopening A Sealed File: tracked
   2026-11-03 (SOW-0156 decision N1); not scheduled.
+- SOW-0177 - Report The Validated Sealed Range From Verification: tracked from
+  SOW-0176 item I7; needs a public API decision.
 - SOW-0175 - Split The journalctl Rewrites By Responsibility: tracked
   2026-11-07 (SOW-0097 decision 7); after SOW-0097.
-- SOW-0176 - Single Ownership Follow-ups: tracked 2026-11-08 from SOW-0097;
-  needs user decisions (legacy export contract, Rust list_boots Result) plus
-  I7 and six Go/Rust or SDK/systemd divergences.
+- SOW-0183 - Rust Derived Rotation Size Single Owner: tracked 2026-12-02 from
+  the SOW-0156 regression; after the stacked PRs merge.
+- SOW-0182 - Rust Last Visible Entry Without Collecting All Offsets: tracked
+  2026-12-02 from the SOW-0176 regression; after the stacked PRs merge.
 
 ## Recently Closed Or Completed
 
@@ -104,6 +111,18 @@ None.
   2026-11-04. Rust `Log` resolves a relative directory once at construction,
   in default and root modes, and refuses an empty one, matching Go.
   Follow-up: SOW-0173.
+
+- SOW-0178 - Undecompressible DATA Costs One Field, Not The Entry: completed
+  2026-11-09. Readers drop only the damaged field, as systemd does for zstd and
+  lz4; for corrupt xz the SDK intentionally keeps the entry where systemd fails
+  the read. Regression repaired 2026-11-25 (PR review): Rust source-timestamp
+  and regex queries now skip the field too, and forged lz4 size prefixes are
+  rejected before allocating.
+- SOW-0176 - Single Ownership Follow-ups: completed 2026-11-08; follow-up
+  SOW-0177.
+
+- SOW-0176 - Single Ownership Follow-ups: completed 2026-11-08; follow-up
+  SOW-0177.
 
 - SOW-0097 - Single Ownership Of Journal Behavior: completed 2026-11-08. CLI
   copies of journal behavior moved into public SDK owners in both languages;
