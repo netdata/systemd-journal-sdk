@@ -419,13 +419,17 @@ Current shared writer layout contract:
   writer append surfaces require caller-provided generated-entry monotonic
   timestamps; core writers and high-level `Log` writers do not synthesize a
   boot-monotonic value when the caller omits one. Low-level single-file writers
-  preserve explicit caller-provided realtime and monotonic timestamps for
-  byte-exact regeneration and corrupt-test files. High-level Rust and Go `Log`
-  writers clamp non-progressing entry realtime and same-boot monotonic values,
-  including explicit zero monotonic values, forward so ingestion outputs remain
-  stock-verifiable. On reopen, high-level writers seed the monotonic clamp
-  floor from the persisted chain tail only when the tail entry boot ID matches
-  the current writer boot ID.
+  preserve explicit realtime and clamp non-progressing monotonic timestamps
+  against an immediately preceding entry of the same boot. Callers manage
+  monotonic order when they interleave boot IDs through the low-level APIs.
+  High-level Rust and Go `Log` writers advance non-progressing realtime and
+  monotonic values, including explicit zero monotonic values. The monotonic
+  floor is the latest entry for the effective boot in the retained chain across
+  interleaving, rotation, and reopen. A missing tail boot ID still permits a
+  floor lookup in the retained boot index. A boot with no entry in the chain
+  uses the supplied monotonic timestamp. The configured boot remains the default
+  through recovery and rotation. The effective boot also supplies ENTRY
+  metadata and the indexed `_BOOT_ID` field.
 
 Current writer performance certification status:
 
