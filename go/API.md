@@ -340,8 +340,14 @@ should return `0, nil`; unexpected errors abort retention/preflight.
 `EntryOptions.SourceRealtimeUsec`, when non-zero, injects
 `_SOURCE_REALTIME_TIMESTAMP`.
 
-High-level `Log.Append` clamps non-progressing realtime and monotonic overrides
-forward to preserve strict journal ordering in the generated chain.
+The high-level `Log` append methods advance non-progressing realtime
+timestamps. They advance a non-progressing monotonic timestamp against the
+latest entry for the effective boot in the retained journal chain, including
+when entries for other boots intervene. If the chain has no entry for that
+boot, the append keeps the supplied monotonic value.
+
+A nonzero `EntryOptions.BootID` selects the effective boot for that append.
+`Options.BootID` remains the default through recovery and rotation.
 `EntryOptions.RealtimeUsecSet` and `EntryOptions.MonotonicUsecSet` distinguish
 explicit zero timestamp overrides from omitted zero-value struct fields.
 
