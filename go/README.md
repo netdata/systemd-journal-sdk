@@ -342,16 +342,19 @@ after `CloseWithoutRetention()` does not retroactively apply the old policy.
 
 `EntryOptions.SourceRealtimeUsec` injects `_SOURCE_REALTIME_TIMESTAMP` when the
 source timestamp differs from the journal entry timestamp. `Log.Append` clamps
-non-progressing realtime and monotonic overrides forward to preserve strict
-ordering in the chain. `EntryOptions.MonotonicUsecSet` and
-`EntryOptions.RealtimeUsecSet` allow explicit zero timestamp overrides; without
-those flags, zero-value timestamp fields keep the default timestamp behavior.
-The low-level `Writer.Append` path preserves explicit caller-provided realtime
-and monotonic timestamps without clamping or rejecting them; callers using that
-raw API are responsible for not producing same-boot backward monotonic entries
-unless they are intentionally creating invalid fixtures. On reopen, `Log`
-seeds the monotonic clamp floor from a persisted chain tail only when the tail
-entry boot ID matches the current writer boot ID.
+non-progressing realtime overrides forward and advances monotonic timestamps
+against the latest entry for the effective boot in the retained chain. The
+per-boot floor applies across interleaving, rotation, and reopen. A boot with no
+entry in the chain uses the supplied monotonic timestamp.
+`EntryOptions.MonotonicUsecSet` and `EntryOptions.RealtimeUsecSet` allow explicit
+zero timestamp overrides. Without those flags, zero-value timestamp fields
+keep the default timestamp behavior. The configured boot remains the default
+through recovery and rotation. An explicit `EntryOptions.BootID` determines
+both the ENTRY boot and indexed `_BOOT_ID` for that entry.
+The low-level `Writer.Append` keeps the supplied realtime and clamps a
+non-progressing monotonic timestamp against the immediately preceding entry
+when both entries have the same boot. Low-level callers manage monotonic order
+when they interleave boot IDs.
 `EntryOptions.Seqnum` is a low-level exact-regeneration override. Leave it zero
 for normal auto-incrementing sequence numbers; when set, it must move forward
 from the writer's next sequence number and may contain gaps.

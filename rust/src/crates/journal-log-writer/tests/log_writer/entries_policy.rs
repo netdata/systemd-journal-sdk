@@ -731,3 +731,140 @@ fn test_log_write_fields_respects_journal_app_and_raw_policies() {
     assert!(raw_payloads.iter().any(|p| p == &long_payload));
     assert!(raw_payloads.iter().any(|p| p == b"BINARY=a\0=b"));
 }
+
+#[test]
+fn recovered_active_uses_effective_boot_clock_and_metadata() {
+    use journal_core::file::EntryWriteOptions;
+
+    const SEED_ROOT: &str = "JOURNAL_RUST_TEST_BOOT_SEED_ROOT";
+    const SEED_OWNER: &str = "JOURNAL_RUST_TEST_BOOT_SEED_OWNER";
+    const OLD_MONOTONIC: u64 = 86_400_000_000;
+    const REALTIME: u64 = 1_700_003_100_000_000;
+    let boot_a = uuid::Uuid::from_bytes([0xa; 16]);
+    let boot_b = uuid::Uuid::from_bytes([0xb; 16]);
+    let config = |boot, owner| {
+        test_config()
+            .with_boot_id(boot)
+            .with_root_retention(owner)
+            .with_strict_systemd_naming(owner)
+            .with_rotation_policy(RotationPolicy::default().with_number_of_entries(3))
+    };
+    let timestamps = |realtime, monotonic| {
+        EntryTimestamps::default()
+            .with_entry_realtime_usec(realtime)
+            .with_entry_monotonic_usec(monotonic)
+    };
+
+    if let Some(dir) = std::env::var_os(SEED_ROOT) {
+        let mut log = Log::new(
+            Path::new(&dir),
+            config(boot_a, std::env::var_os(SEED_OWNER).is_some()),
+        )
+        .unwrap();
+        log.write_entry_with_timestamps(
+            &[b"MESSAGE=old boot"],
+            timestamps(REALTIME, OLD_MONOTONIC),
+        )
+        .unwrap();
+        log.sync().unwrap();
+        std::process::exit(0); // Keep the durable active file online.
+    }
+
+    for owner in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child.args([
+            "--exact",
+            "entries_policy::recovered_active_uses_effective_boot_clock_and_metadata",
+        ]);
+        child.env(SEED_ROOT, dir.path());
+        if owner {
+            child.env(SEED_OWNER, "1");
+        }
+        let result = child.output().unwrap();
+        assert!(result.status.success(), "seed failed: {result:?}");
+        let machine_dir = dir.path().join(test_machine_id().as_simple().to_string());
+        let seed = sorted_journal_paths(&machine_dir);
+        assert_eq!(seed.len(), 1);
+        let seed_file =
+            JournalFile::<Mmap>::open(&File::from_path(&seed[0]).unwrap(), 4096).unwrap();
+        let seqnum_id = seed_file.journal_header_ref().seqnum_id;
+        drop(seed_file);
+
+        let mut log = Log::new(dir.path(), config(boot_b, owner)).unwrap();
+        assert_eq!(log.boot_id(), boot_b, "owner={owner}");
+        let fields = [StructuredField::new(b"MESSAGE", b"new write")];
+        log.write_fields_with_options(
+            &fields,
+            timestamps(REALTIME + 1, 42),
+            EntryWriteOptions::default().boot_id(boot_a),
+        )
+        .unwrap();
+        log.write_entry_with_timestamps(&[b"MESSAGE=new boot"], timestamps(REALTIME + 2, 42))
+            .unwrap();
+        log.write_fields_with_options(
+            &fields,
+            timestamps(REALTIME + 3, 42),
+            EntryWriteOptions::default().boot_id(boot_b),
+        )
+        .unwrap();
+        log.write_entry_with_timestamps(&[b"MESSAGE=same boot"], timestamps(REALTIME + 4, 0))
+            .unwrap();
+        log.close().unwrap();
+        let mut restarted = Log::new(dir.path(), config(boot_b, owner)).unwrap();
+        restarted
+            .write_entry_with_timestamps(
+                &[b"MESSAGE=same boot restart"],
+                timestamps(REALTIME + 5, 0),
+            )
+            .unwrap();
+        restarted.close().unwrap();
+
+        let mut rows = Vec::new();
+        let files = sorted_journal_paths(&machine_dir);
+        assert_eq!(files.len(), 3);
+        for path in files {
+            if journalctl_available() {
+                verify_journalctl_file(&path);
+            }
+            let file = JournalFile::<Mmap>::open(&File::from_path(&path).unwrap(), 4096).unwrap();
+            assert_eq!(file.journal_header_ref().seqnum_id, seqnum_id);
+            let mut offsets = Vec::new();
+            file.entry_offsets(&mut offsets).unwrap();
+            for offset in offsets {
+                let entry = file.entry_ref(offset).unwrap();
+                let boot = uuid::Uuid::from_bytes(entry.header.boot_id);
+                let (seqnum, monotonic) = (entry.header.seqnum, entry.header.monotonic);
+                drop(entry);
+                let mut fields = Vec::new();
+                file.entry_data_object_offsets(offset, &mut fields).unwrap();
+                let mut boot_fields = Vec::new();
+                let mut decompressed = Vec::new();
+                for data in fields {
+                    file.visit_data_payload_at(data, &mut decompressed, |value| {
+                        if let Some(value) = value.strip_prefix(b"_BOOT_ID=") {
+                            boot_fields.push(value.to_vec());
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+                assert_eq!(boot_fields, [boot.as_simple().to_string().into_bytes()]);
+                rows.push((seqnum, boot, monotonic));
+            }
+        }
+        rows.sort_unstable_by_key(|row| row.0);
+        assert_eq!(
+            rows,
+            [
+                (1, boot_a, OLD_MONOTONIC),
+                (2, boot_a, OLD_MONOTONIC + 1),
+                (3, boot_b, 42),
+                (4, boot_b, 43),
+                (5, boot_b, 44),
+                (6, boot_b, 45),
+            ],
+            "owner={owner}",
+        );
+    }
+}
