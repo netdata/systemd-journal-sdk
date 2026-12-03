@@ -283,6 +283,24 @@ func requireJournalctl(t *testing.T) {
 	}
 }
 
+func requireCompactJournalctl(t *testing.T) {
+	t.Helper()
+	requireJournalctl(t)
+	output, err := exec.CommandContext(t.Context(), "journalctl", "--version").Output()
+	if err != nil {
+		t.Skipf("cannot determine journalctl version: %v", err)
+	}
+	fields := strings.Fields(string(output))
+	if len(fields) < 2 || fields[0] != "systemd" {
+		t.Skip("unrecognized journalctl version")
+	}
+	major, _, _ := strings.Cut(fields[1], ".")
+	version, err := strconv.Atoi(major)
+	if err != nil || version < 252 {
+		t.Skipf("compact verification requires systemd 252 or newer (found %s)", fields[1])
+	}
+}
+
 func journalctlAvailable() bool {
 	if runtime.GOOS != "linux" {
 		return false
