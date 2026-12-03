@@ -1138,3 +1138,38 @@ Go alone would leave the languages with different follow behavior.
 - `AGENTS.md`, project skills, end-user docs: no change; public APIs are
   unchanged and the behavior is the libsystemd position contract the spec
   already promises.
+
+### Second Review Pass - 2026-12-03
+
+The PR review of the fix above found two more gaps in the past-end location,
+both reproduced before the fix:
+
+- Go, filtered forward read: after a past-end cursor seek, the filtered path
+  refreshed the entry offsets, then treated the first appended row as the
+  current entry and searched after it, so it returned the second appended
+  row. Fix: `filteredOffset` handles `edgePastEnd` by searching inclusively
+  from the first row after the seek location (backward: from the last row
+  before it), and `parkFilteredAtEdge` leaves a past-end location unchanged.
+- Rust `FileReader`, match added after the seek: the backward step from a
+  past-end location returned the parked entry without consulting the filter
+  installed after parking. Fix: `JournalCursor` records a filter change while
+  past-end; the next backward step then resolves the last matching entry at
+  or before the parked one (cold path, two ordinary steps).
+- Also fixed (review suggestion): Go `nextFromPastEnd` now restores the
+  past-end location on any refresh failure, not only on EOF, so a retry
+  after a transient error cannot land on a row no movement returned.
+
+Validation:
+
+- New tests: Go `TestPastEndCursorFilteredForwardReturnsFirstAppend` and
+  `TestPastEndCursorMatchAddedAfterSeekAppliesToPrevious` (file, directory and
+  facade readers each) and `TestPastEndCursorSurvivesRefresh`; Rust
+  `match_added_after_past_end_seek_applies_to_previous` (file and directory
+  readers, matching and non-matching filters).
+- Fail-before: the Go filtered test fails for all three readers with the
+  `reader_filter_step.go` change reverted; the Rust test fails for
+  `FileReader` with the `cursor.rs` change reverted (the directory reader was
+  already correct). Both pass at head.
+- Full suites: Go `go vet ./...`, `go test ./...` and `CGO_ENABLED=0 go vet`
+  pass; Rust workspace tests pass. `cargo clippy` reports only pre-existing
+  findings in untouched files.
