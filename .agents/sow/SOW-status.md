@@ -33,22 +33,22 @@ order; the user may reorder it.
     cheap polling first).
 17. SOW-0177 - Report the validated sealed range from verification (tracked
     2026-11-08 from SOW-0176; needs a public API decision).
-18. SOW-0170 - Rust rewrite of Netdata systemd-journal.plugin (tracked; not
-    now, by user decision 2026-11-03).
-19. SOW-0171 - Continue sealing when reopening a sealed file (tracked; SOW-0156
-    decision N1, 2026-11-03).
-20. SOW-0172 - Rust Log fails late on a relative directory (completed
-    2026-11-04, option A).
-21. SOW-0173 - Rust Registry skips files under a relative directory (completed
-    2026-11-05, option A).
-22. SOW-0174 - Rust Registry unwatch leaves files when the directory key
-    differs (completed 2026-11-06, options A and 2B).
-23. SOW-0175 - Split the journalctl rewrites by responsibility (tracked by user
-    decision 2026-11-07; after SOW-0097).
-24. SOW-0183 - Rust derived rotation size single owner (tracked 2026-12-02;
+18. SOW-0183 - Rust derived rotation size single owner (tracked 2026-12-02;
     after the stacked PRs merge).
-25. SOW-0182 - Rust last visible entry without collecting all offsets (tracked
+19. SOW-0182 - Rust last visible entry without collecting all offsets (tracked
     2026-12-02; after the stacked PRs merge).
+20. SOW-0170 - Rust rewrite of Netdata systemd-journal.plugin (tracked; not
+    now, by user decision 2026-11-03).
+21. SOW-0171 - Continue sealing when reopening a sealed file (tracked; SOW-0156
+    decision N1, 2026-11-03).
+22. SOW-0172 - Rust Log fails late on a relative directory (completed
+    2026-11-04, option A).
+23. SOW-0173 - Rust Registry skips files under a relative directory (completed
+    2026-11-05, option A).
+24. SOW-0174 - Rust Registry unwatch leaves files when the directory key
+    differs (completed 2026-11-06, options A and 2B).
+25. SOW-0175 - Split the journalctl rewrites by responsibility (tracked by user
+    decision 2026-11-07; after SOW-0097).
 
 ## Current
 
