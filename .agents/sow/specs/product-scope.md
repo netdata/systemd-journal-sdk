@@ -484,6 +484,9 @@ Root retention counts file lengths including preallocation, expires by tail
 saved time, and evicts whole files in tail/path order. Default retention policies
 and file format are unchanged; Go now applies cleanup after a successful
 successor-creation retry following a safe creation failure.
+Ordinary `Log` retention in both languages counts disposed `*.journal~` files and
+deletes them before archived history under file-count and byte limits, as
+journald does; an age limit deletes any file older than the cutoff.
 `MaintainRootRetention` finalizes verified retired active
 files and only seals live actives for idle expiry or required size-policy
 allocation changes, leaving successors lazy even after eager startup. Startup,
@@ -520,7 +523,10 @@ Current Go writer feature slice:
 - optional zstd, xz, and lz4-compressed DATA object writing with configurable
   compression threshold using the shared systemd threshold policy, including
   zstd frame content-size metadata retained for the v260.1 writer compatibility
-  target and readback of large compressed payloads;
+  target and readback of large compressed payloads. XZ streams declare a
+  256 KiB LZMA2 dictionary, the Rust writer's value; readers allocate the
+  declared dictionary per DATA decode, and files written before SOW-0160
+  declare 8 MiB;
 - keyed hash tables using the journal file ID;
 - byte-safe DATA field values through `Field.Value []byte`;
 - high-level directory writing with Netdata-compatible chain active naming by
@@ -554,6 +560,11 @@ Current Go writer feature slice:
 - high-level Go path accessors expose the configured root, effective
   machine-id journal directory, exact active path after file creation, machine
   ID, boot ID, and source prefix;
+- both directory writers accept a relative directory and refuse an empty one.
+  Rust resolves it lexically once at construction (no symlink resolution) and
+  its path accessors return absolute paths, while an absolute directory is used
+  exactly as given; Go keeps it as given, so the OS
+  resolves it against the working directory at each file operation;
 - high-level Go lifecycle callbacks report created, rotated, and
   retention-deleted journal paths; artifact-size callbacks include
   consumer-owned sidecar bytes in size-based retention decisions;
@@ -645,6 +656,10 @@ Current shared high-level directory writer API slice:
   leaves the file in place. Default chain naming treats only online files as
   active, so an unknown-state chain file stays behind as history while the new
   file still continues its sequence.
+- Rust and Go non-root directory retention counts disposed `*.journal~` files
+  of the same source, both `<source>@...` forms, and deletes them oldest first
+  and before archives, as journald's vacuum does. Max-age retention deletes any
+  expired file whatever its place in that order.
 - Rust and Go writers refuse entry timestamps with realtime outside
   `1..2^55-1` or monotonic at or above 2^55 before mutation (Go
   `ErrTimestampOutOfRange`, Rust `JournalError::TimestampOutOfRange`); the
@@ -801,10 +816,21 @@ Rust applies this policy in JournalReader without changing the public
 JournalCursor layout; the low-level cursor handles positioning and initial
 error recovery, not automatic EOF refresh.
 
+A damaged DATA object behind one entry item (bad offset, type or size, or a
+compressed payload that cannot be decoded) costs that field in current-entry
+reads, Explorer `Traversal` facets and rows, Netdata queries (including
+source-timestamp ordering and regex filters) and journalctl output, in both
+languages. This matches systemd for zstd and lz4; systemd fails the whole read
+on corrupt xz (`-ENOMEM`), an accepted difference (SOW-0178). Unique
+enumeration, the Explorer `Index` and `Compare` strategies and strict
+verification still fail. An lz4 size prefix beyond 255 times the compressed
+length is rejected before allocating; systemd allocates it.
+
 Recovery retains native index/header access and does not expand DATA rows to
-establish the prefix. Interior holes followed by readable entries, wrong types,
-cycles, malformed nonzero sizes, decompression failures and general I/O errors
-remain errors. Unknown secondary posting tails that could contain surviving
+establish the prefix. Tail recovery does not reclassify interior holes followed
+by readable entries, wrong types, cycles, malformed nonzero sizes, decompression
+failures or general I/O errors as an interrupted append: outside the field-local
+DATA cases above, they remain errors. Unknown secondary posting tails that could contain surviving
 matches remain errors. Strict verification, excluded-writer IndexedSnapshot
 capture, append-open and retention preconditions remain separate and strict.
 
@@ -1080,6 +1106,22 @@ Current Go reader feature slice:
 - systemd-compatible export output for binary fields using size-prefixed field
   values and blank-line entry separators;
 - systemd-compatible JSON output for duplicate fields and binary values;
+- `EntryEncoder` renders systemd v262 `output_export` exactly and
+  `output_json` semantically (metadata first, DATA in on-disk order, export stops at a payload without
+  `=` or with an invalid field name, JSON skips such fields, 4096-byte JSON
+  `null` threshold unless `ShowAll`, systemd's printable rule); JSON keys are
+  sorted because systemd's order is hash order. Both journalctl rewrites
+  render through it. `ExportEntry` and `JSONEntry` keep the older lossless
+  contract (invalid and non-UTF-8 names kept, full JSON values);
+- boot listing (`Reader.ListBoots`, `DirectoryReader.ListBoots`,
+  `SdJournalListBoots`) reports every boot from the `_BOOT_ID` DATA entry
+  arrays, merged across files in directory order and ordered by last entry,
+  first entry and ID. A journal with no `_BOOT_ID` DATA lists no boots, as
+  v262 journalctl does; `HeaderFallback` (Rust `header_fallback`) scans entry
+  headers then, and for a directory only when no file has `_BOOT_ID` DATA.
+  Noncanonical `_BOOT_ID` DATA counts as present but names no boot. Read
+  failures return an error. It does not change matches or position. Both
+  journalctl rewrites use the default;
 - file-backed journalctl output modes cover the stock v262 family:
   `short`, `short-full`, `short-iso`, `short-iso-precise`,
   `short-precise`, `short-monotonic`, `short-delta`, `short-unix`,
@@ -1218,9 +1260,15 @@ Current Rust reader feature slice:
   `Entry::get_raw()`, and `Entry::get_raw_values()`. `Entry.fields` and
   `Entry.field_values` remain UTF-8 string-keyed convenience maps and do not
   synthesize lossy names for non-UTF8 RAW field names;
-- export byte output preserves non-UTF8 RAW field names; JSON output, field
+- `export_entry_bytes` preserves non-UTF8 RAW field names; JSON output, field
   enumeration, unique queries, and `get_data` facade helpers remain UTF-8
   field-name surfaces;
+- `EntryEncoder` renders systemd v262 export and JSON exactly, with the same
+  contract as the Go `EntryEncoder`; both journalctl rewrites render through
+  it. `export_entry_bytes` and `json_entry` keep the older lossless contract;
+- boot listing (`FileReader::list_boots`, `DirectoryReader::list_boots`,
+  `SdJournalListBoots`) follows the Go boot-listing contract, including
+  returning an error when files cannot be read;
 - file-backed journalctl output modes cover the stock v262 family:
   `short`, `short-full`, `short-iso`, `short-iso-precise`,
   `short-precise`, `short-monotonic`, `short-delta`, `short-unix`,
