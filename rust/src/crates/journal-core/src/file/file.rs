@@ -42,15 +42,15 @@ fn align_to(value: u64, alignment: u64) -> u64 {
     value.saturating_add(alignment.saturating_sub(1)) & !(alignment.saturating_sub(1))
 }
 
-fn normalize_journal_max_file_size(max_file_size: Option<u64>, compact: bool) -> u64 {
-    let mut size = match max_file_size {
+/// Writers stop every file, regular or compact, at the compact offset limit,
+/// so it caps every max file size.
+fn normalize_journal_max_file_size(max_file_size: Option<u64>) -> u64 {
+    let size = match max_file_size {
         Some(0) | None => DEFAULT_MAX_FILE_SIZE,
         Some(size) => align_to(size, PAGE_SIZE),
     };
-    if compact && size > JOURNAL_COMPACT_SIZE_MAX {
-        size = JOURNAL_COMPACT_SIZE_MAX;
-    }
-    size.max(JOURNAL_FILE_SIZE_MIN)
+    size.min(JOURNAL_COMPACT_SIZE_MAX)
+        .max(JOURNAL_FILE_SIZE_MIN)
 }
 
 fn data_hash_buckets_for_max_file_size(max_file_size: u64) -> usize {
@@ -276,7 +276,7 @@ impl JournalFileOptions {
         max_file_size: Option<u64>,
     ) -> Self {
         let _ = previous_utilization;
-        let max_file_size = normalize_journal_max_file_size(max_file_size, self.compact);
+        let max_file_size = normalize_journal_max_file_size(max_file_size);
 
         self.data_hash_table_buckets = data_hash_buckets_for_max_file_size(max_file_size);
         self.field_hash_table_buckets = DEFAULT_FIELD_HASH_TABLE_SIZE;
@@ -459,7 +459,8 @@ pub(super) fn map_hash_table<M: MemoryMap>(
     if offset.get() < header_size + object_header_size {
         return Err(JournalError::InvalidObjectLocation);
     }
-    if size.get() <= object_header_size {
+    // One bucket is the smallest table systemd and the Go reader accept.
+    if size.get() < std::mem::size_of::<HashItem>() as u64 {
         return Err(JournalError::InvalidObjectLocation);
     }
 
@@ -649,6 +650,10 @@ impl<M: MemoryMap> JournalFile<M> {
         if header.signature != *b"LPKSHHRH" {
             return Err(JournalError::InvalidMagicNumber);
         }
+        if header.incompatible_flags & !SUPPORTED_INCOMPATIBLE_FLAGS != 0 {
+            return Err(JournalError::UnsupportedJournalFile);
+        }
+        header.validate_open_state()?;
         let sanitized_header =
             (header.header_size < header_size).then(|| sanitize_header_for_size(header));
 

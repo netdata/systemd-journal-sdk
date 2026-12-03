@@ -214,17 +214,30 @@ pub(super) fn configured_file_options(
 }
 
 pub(super) fn replaceable_active_open_error(err: &WriterError) -> bool {
+    // journald also sets aside the headers every open refuses, because
+    // journal_file_open_reliably treats their -EBADMSG as a corrupted file.
     matches!(
         err,
-        WriterError::Journal(JournalError::UnsupportedJournalFile)
+        WriterError::Journal(
+            JournalError::UnsupportedJournalFile | JournalError::InvalidJournalFileState
+        )
     )
+}
+
+/// What to do with an existing active file the writer cannot extend.
+#[derive(Clone, Copy)]
+pub(super) enum UnsupportedActive {
+    /// Move it to a `*.journal~` name, as journald does.
+    Dispose,
+    /// Archive it under its archive name (root retention).
+    Archive { sync_on_archive: bool },
 }
 
 pub(super) fn open_existing_active_file(
     chain: &mut OwnedChain,
     repository_file: repository::File,
     boot_id: uuid::Uuid,
-    allow_disposal: bool,
+    unsupported: UnsupportedActive,
 ) -> Result<Option<ActiveFile>> {
     match ActiveFile::open(repository_file.clone(), boot_id) {
         Ok(opened) => {
@@ -240,8 +253,15 @@ pub(super) fn open_existing_active_file(
                 Ok(Some(opened))
             }
         }
-        Err(err) if allow_disposal && replaceable_active_open_error(&err) => {
-            chain.dispose_replaceable_active_file(&repository_file)?;
+        Err(err) if replaceable_active_open_error(&err) => {
+            match unsupported {
+                UnsupportedActive::Dispose => {
+                    chain.dispose_replaceable_active_file(&repository_file)?
+                }
+                UnsupportedActive::Archive { sync_on_archive } => {
+                    chain.archive_unsupported_active_file(&repository_file, sync_on_archive)?
+                }
+            }
             Ok(None)
         }
         Err(err) => Err(err),
@@ -271,8 +291,12 @@ pub(super) fn replace_strict_online_chain_file(
     let Some(repository_file) = chain.online_chain_file()? else {
         return Ok(());
     };
-    let Some(mut opened) =
-        open_existing_active_file(chain, repository_file.clone(), boot_id, true)?
+    let Some(mut opened) = open_existing_active_file(
+        chain,
+        repository_file.clone(),
+        boot_id,
+        UnsupportedActive::Dispose,
+    )?
     else {
         return Ok(());
     };
@@ -306,9 +330,17 @@ pub(super) fn open_existing_active_for_config(
     else {
         return Ok(None);
     };
-    // Never dispose an unsupported recovered active in root mode. Empty
-    // valid actives still follow the existing lazy startup lifecycle.
-    open_existing_active_file(chain, repository_file, boot_id, !config.root_retention)
+    // Root inventory refuses disposed files, so root mode archives an
+    // unsupported recovered active. Empty valid actives still follow the
+    // existing lazy startup lifecycle.
+    let unsupported = if config.root_retention {
+        UnsupportedActive::Archive {
+            sync_on_archive: config.sync_on_archive,
+        }
+    } else {
+        UnsupportedActive::Dispose
+    };
+    open_existing_active_file(chain, repository_file, boot_id, unsupported)
 }
 
 pub(super) fn rotation_state_for_active(
@@ -325,12 +357,11 @@ pub(super) fn rotation_state_for_active(
     rotation_state
 }
 
-pub(super) fn initial_log_clock(
-    chain: &OwnedChain,
-    strict_systemd_naming: bool,
-) -> Result<RealtimeClock> {
-    if let Some(tail_realtime) = chain.tail_realtime(strict_systemd_naming)? {
+pub(super) fn initial_log_clock(chain: &OwnedChain, config: &Config) -> Result<RealtimeClock> {
+    if let Some(tail_realtime) = chain.tail_realtime(config.strict_systemd_naming)? {
         Ok(RealtimeClock::with_initial(tail_realtime))
+    } else if let Some(seed) = config.fresh_realtime_seed_usec {
+        Ok(RealtimeClock::with_initial(Microseconds::new(seed)))
     } else {
         Ok(RealtimeClock::new())
     }
@@ -407,7 +438,7 @@ pub(super) fn build_startup_state(path: &Path, config: Config) -> Result<Startup
     let rotation_state =
         rotation_state_for_active(&config.rotation_policy, startup_active.active_file.as_ref());
     let last_boot_clock = chain.tail_boot_clock(config.strict_systemd_naming)?;
-    let clock = initial_log_clock(&chain, config.strict_systemd_naming)?;
+    let clock = initial_log_clock(&chain, &config)?;
 
     Ok(StartupState {
         chain,

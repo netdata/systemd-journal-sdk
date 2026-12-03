@@ -197,6 +197,64 @@ for {
 Directory reading discovers root journal files plus one machine-ID subdirectory
 level and merges files in journal order.
 
+## Render Entries As Export Or JSON
+
+`EntryEncoder` renders entries as `journalctl -o export`, `-o json` and
+`-o json-pretty` do in systemd v262, including `--output-fields` and `--all`:
+export byte for byte, JSON with the same values and sorted keys. It appends to a caller buffer, so one buffer serves many entries.
+
+<!-- verify-example: lang=go id=go-entry-encoder prelude=open-reader -->
+```go
+encoder := journal.NewEntryEncoder(journal.EntryOutputOptions{Fields: []string{"MESSAGE"}})
+var out []byte
+for {
+    ok, err := r.Step()
+    if err != nil {
+        return err
+    }
+    if !ok {
+        break
+    }
+    entry, err := r.GetEntry()
+    if err != nil {
+        return err
+    }
+    out = encoder.AppendJSON(out[:0], entry)
+    os.Stdout.Write(out)
+}
+```
+
+The metadata fields (`__CURSOR`, timestamps, `__SEQNUM`, `__SEQNUM_ID`,
+`_BOOT_ID`) are always printed. JSON keys are sorted; systemd's order is hash
+order. `IsPrintableText` is systemd's text-versus-binary rule used by these
+formats. `ExportEntry` and `JSONEntry` keep their older, lossless contract.
+
+## List Boots
+
+`ListBoots` lists every boot as `journalctl --list-boots` does, from the
+`_BOOT_ID` indexes, without changing matches or the read position. A journal
+with no `_BOOT_ID` DATA lists no boots. Pass
+`BootListOptions{HeaderFallback: true}` to `ListBootsWithOptions` to list the
+boot IDs from entry headers instead; a directory does so only when no file has
+`_BOOT_ID` DATA.
+
+<!-- verify-example: lang=go id=go-list-boots -->
+```go
+dr, err := journal.OpenDirectory("/var/log/journal")
+if err != nil {
+    return err
+}
+defer dr.Close()
+
+boots, err := dr.ListBoots()
+if err != nil {
+    return err
+}
+for _, boot := range boots {
+    fmt.Println(boot.Index, boot.BootID, boot.FirstEntry, boot.LastEntry)
+}
+```
+
 ## Use Snapshot Bounds For Query Workloads
 
 The default Go reader uses mmap-backed live bounds on supported Unix-family and
@@ -452,6 +510,17 @@ skip that archive-file sync. With the opt-out, the caller owns archived-file
 durability before relying on side indexes or allowing retention to delete
 archived files.
 
+`Log` keeps `__REALTIME_TIMESTAMP` strictly increasing: a realtime that is not
+above the previous one becomes previous `+ 1` microsecond. A fresh chain starts
+that floor at zero, so caller-supplied past event times are kept. Set
+`FreshRealtimeSeedUsec: journal.FreshRealtimeSeed(floor)` in `LogConfig` to
+start a fresh chain at a non-zero floor, strictly below the first event time to
+keep that event verbatim; this is the same option the Rust writer uses to keep
+event times. An existing chain tail always wins over the seed. Seeds at or above
+`2^55 - 1` are rejected; systemd accepts only realtime values below `2^55`, so
+callers keep their timestamps in that range. Use lazy open when the active filename must carry
+the first event time; eager open names the file before any event exists.
+
 `Log.Close()` applies retention when it archives an active writer, except when
 strict naming discards an empty file. An unopened lazy log also skips retention.
 `Log.CloseWithoutRetention()` is available in Go `v0.8.2` and later. Use it when
@@ -691,6 +760,8 @@ if err := journal.VerifyFile("/var/log/journal/example/system.journal"); err != 
     return err
 }
 ```
+
+`ParseVerificationKey` validates a key with the same grammar as systemd v262.
 
 Use `VerifyFileWithKey` for sealed files when a verification key is available.
 Verification is for integrity checks, not normal query serving.

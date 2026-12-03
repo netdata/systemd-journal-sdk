@@ -26,6 +26,12 @@ Unreleased reader hardening adds `JournalError::CyclicObjectChain`. Exhaustive
 matches must handle this variant. The lower-level `JournalObject::EXPECTED_TYPE`
 hint has a default, so existing custom object implementations can omit it.
 
+Unreleased writer hardening adds `JournalError::TimestampOutOfRange`, returned
+before mutation for entry timestamps systemd would refuse, and
+`JournalError::JournalFileFull`, returned before mutation when an entry could
+take the file past the `2^32 - 8 MiB` append ceiling (writers keep an 8 MiB
+growth step below 4 GiB). Exhaustive matches must handle these variants.
+
 The same unreleased update advances `journal-engine`'s persisted index cache
 from generation 3 to 4. Old entries are invalidated, because earlier array
 traversal could cache incomplete or duplicate rows from a damaged file. Valid
@@ -175,6 +181,62 @@ while reader.previous()? {
 
 Directory reading merges journal files in journal order. It is the right API
 for `journalctl --directory` style behavior.
+
+## Render Entries As Export Or JSON
+
+`EntryEncoder` renders entries as `journalctl -o export`, `-o json` and
+`-o json-pretty` do in systemd v262, including `--output-fields` and `--all`:
+export byte for byte, JSON with the same values and sorted keys. It appends to a caller buffer, so one buffer serves many entries.
+
+<!-- verify-example: lang=rust id=rust-entry-encoder -->
+```rust
+use journal::{EntryEncoder, EntryOutputOptions, FileReader};
+use std::io::Write;
+
+let mut reader = FileReader::open("/var/log/journal/example/system.journal")?;
+let mut encoder = EntryEncoder::new(EntryOutputOptions {
+    fields: Some(vec!["MESSAGE".to_string()]),
+    ..Default::default()
+});
+let mut out = Vec::new();
+while reader.next()? {
+    let entry = reader.get_entry()?;
+    out.clear();
+    encoder.append_json(&mut out, &entry);
+    std::io::stdout().write_all(&out)?;
+}
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The metadata fields (`__CURSOR`, timestamps, `__SEQNUM`, `__SEQNUM_ID`,
+`_BOOT_ID`) are always printed. JSON keys are sorted; systemd's order is hash
+order. `is_printable_text` is systemd's text-versus-binary rule used by these
+formats. `export_entry_bytes` and `json_entry` keep their older, lossless
+contract.
+
+## List Boots
+
+`list_boots` lists every boot as `journalctl --list-boots` does, from the
+`_BOOT_ID` indexes, without changing matches or the read position. A journal
+with no `_BOOT_ID` DATA lists no boots. Pass
+`BootListOptions { header_fallback: true }` to `list_boots_with_options` to
+list the boot IDs from entry headers instead; a directory does so only when no
+file has `_BOOT_ID` DATA.
+
+<!-- verify-example: lang=rust id=rust-list-boots -->
+```rust
+use journal::DirectoryReader;
+
+let reader = DirectoryReader::open("/var/log/journal")?;
+for boot in reader.list_boots()? {
+    println!("{} {} {} {}", boot.index, boot.boot_id, boot.first_entry, boot.last_entry);
+}
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+`FileReader::list_boots`, `DirectoryReader::list_boots` and
+`SdJournalListBoots` return an error when an open file cannot be read. Opening
+a directory skips files that cannot be opened, so those are not reported here.
 
 ## Use Snapshot Bounds For Query Workloads
 
@@ -340,6 +402,17 @@ rotation, explicit close, and stale-active startup archive. Latency-sensitive
 callers may set `Config::with_sync_on_archive(false)` to skip that archive-file
 sync. With the opt-out, the caller owns archived-file durability before relying
 on side indexes or allowing retention to delete archived files.
+
+`Log` keeps `__REALTIME_TIMESTAMP` strictly increasing: a realtime that is not
+above the previous one becomes previous `+ 1` microsecond. Without a seed, a
+fresh chain starts that floor at the current wall-clock time, so past event
+times are clamped forward. Event-time writers that append past, increasing
+timestamps set `Config::with_fresh_realtime_seed_usec(0)`, or any floor
+strictly below their first event time, to keep them verbatim. An existing chain
+tail always wins over the seed. Seeds at or above `2^55 - 1` are rejected;
+systemd accepts only realtime values below `2^55`, so callers keep their
+timestamps in that range. Use lazy open when the active filename must carry the first event
+time; eager open names the file before any event exists.
 
 Rust `0.8.2` adds `Log::close_without_retention()` for closing before a
 retention-policy change. It follows `close()`'s archive and sync path while
@@ -587,6 +660,9 @@ use journal::verify_file;
 verify_file("/var/log/journal/example/system.journal")?;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
+
+`parse_verification_key()` validates a key with the same grammar as systemd
+v262.
 
 Use `verify_file_with_key()` for sealed files when a verification key is
 available. Verification is for integrity checks, not normal query serving.

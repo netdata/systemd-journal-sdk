@@ -32,7 +32,7 @@ and Go APIs use native names, shown in the relevant tables.
 | Option | Default | Effect | Production Guidance |
 |---|---:|---|---|
 | regular format | yes | Stock systemd-compatible layout. | Use unless compact is explicitly desired and validated. |
-| compact format | no | Smaller compact object layout with 32-bit offsets and 4 GiB ceiling. | Good for footprint-sensitive backends; validate target reader support. |
+| compact format | no | Smaller compact object layout with 32-bit offsets. Both formats stop below 4 GiB. | Good for footprint-sensitive backends; validate target reader support. |
 | keyed hash | yes | Uses the journal file ID for DATA/FIELD hashing. | Required for current writer baseline. |
 | unkeyed append | unsupported for writers | Historical files may be readable but not safely appendable. | Directory writers rotate/dispose incompatible active files. |
 
@@ -42,7 +42,7 @@ and Go APIs use native names, shown in the relevant tables.
 |---|---:|---|---|
 | no DATA compression | yes | Maximum write/read speed and no decompression cost. | Best baseline for high-throughput ingestion. |
 | zstd DATA compression | explicit | Better footprint, extra CPU, compressed `FIELD=value` payloads. | Use when disk footprint dominates and queries rarely need compressed fields. |
-| xz DATA compression | explicit | Higher compression cost. | Compatibility feature, not a high-throughput default. |
+| xz DATA compression | explicit | Higher compression cost; each DATA decode allocates the writer's declared dictionary (256 KiB in both SDKs, 1 MiB for journald). | Compatibility feature, not a high-throughput default. |
 | lz4 DATA compression | explicit | Faster compression than xz, still requires decompression on read. | Measure for the workload. |
 | compression threshold | systemd default | Compresses payloads above the configured threshold. | Keep default unless a footprint benchmark justifies tuning. |
 
@@ -58,6 +58,7 @@ facets, histogram, FTS, or returned-row expansion do not require it.
 | `live_publish_every_entries = 0` | no | Disables explicit SDK live publication. | Use for poll/snapshot consumers after validating the integration. |
 | `live_publish_every_entries = N` | no | Publishes every `N` entries. | Good batching compromise for latency-tolerant consumers. |
 | `sync_on_archive` / `SyncOnArchive` | yes | Syncs each archived journal file on the caller path during rotation, close, and stale-active startup archive. | Keep enabled unless the caller has an external durability path before side-index use or retention deletion. |
+| `fresh_realtime_seed_usec` / `FreshRealtimeSeedUsec` | unset | Realtime floor for a chain with no existing tail. Unset: Rust starts at wall-clock time, Go at zero; an existing tail always wins. | Set `0`, or any value strictly below the first event time, for event-time-ordered writers that append past timestamps; requires lazy open for event-time filenames. Must be below `2^55 - 1`. |
 | FSS / seal options | no | Adds sealed TAG/HMAC tamper evidence. | Enable only when sealed verification is required. |
 | optional writer lock helper | no | Cooperating SDK writer exclusion. | Acquire explicitly when deployment needs SDK-level exclusion. |
 

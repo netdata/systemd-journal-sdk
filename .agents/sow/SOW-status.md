@@ -1,6 +1,6 @@
 # SOW Status
 
-Last updated: 2026-11-03
+Last updated: 2026-11-08
 
 ## Backlog Order
 
@@ -8,66 +8,148 @@ The user decided on 2026-10-31 to fix all open SOWs rather than close
 valid-but-low-impact leads. Execution is one SOW at a time in this proposed
 order; the user may reorder it.
 
-1. SOW-0123 - Rust fresh-journal realtime clock seed (event-time lanes).
-2. SOW-0137 - Rust writer residual array-open performance.
-3. SOW-0156 - Fixed-header consistency audit (includes merged SOW-0155; D1-D6
-   decided 2026-11-03).
-4. SOW-0161 - File indexer source posting membership.
-5. SOW-0160 - Go XZ reader dictionary allocation (decided 2026-11-03: Go writer
-   declares 256 KiB).
-6. SOW-0122 - journalctl performance follow-ups.
-7. SOW-0097 - Go duplication debt.
-8. SOW-0098 - Rust legacy core / `jf` duplication debt (feeds SOW-0162).
-9. SOW-0153 - Consumer docs release clarity.
-10. SOW-0125 - Netdata filter operators (needs design decisions first).
-11. SOW-0162 - Publishable C reader crate.
-12. SOW-0169 - Pin the stock journalctl oracle in interoperability matrices
-    (decided 2026-11-03: required `--journalctl PATH`).
-13. SOW-0163 - v0.11.0 release.
-14. SOW-0164 - Netdata SDK-exclusive adoption and vendored journal removal.
-15. SOW-0066 - v1.0.0 API freeze and release (not scheduled; user decision
+1. SOW-0161 - File indexer source posting membership (completed 2026-11-01).
+2. SOW-0160 - Go XZ reader dictionary allocation (completed 2026-11-04: Go
+   writer declares 256 KiB).
+3. SOW-0122 - journalctl performance follow-ups (completed 2026-11-01; gaps
+   tracked by SOW-0166, SOW-0167, SOW-0168).
+4. SOW-0097 - Single ownership of journal behavior, CLI and SDK, Go and Rust
+   (completed 2026-11-08; follow-ups in SOW-0176).
+5. SOW-0098 - Rust legacy core / `jf` duplication debt (feeds SOW-0162).
+6. SOW-0153 - Consumer docs release clarity (completed 2026-11-01).
+7. SOW-0125 - Netdata filter operators (needs design decisions first).
+8. SOW-0162 - Publishable C reader crate.
+9. SOW-0169 - Pin the stock journalctl oracle in interoperability matrices
+   (decided 2026-11-03: required `--journalctl PATH`).
+10. SOW-0163 - v0.11.0 release.
+11. SOW-0164 - Netdata SDK-exclusive adoption and vendored journal removal.
+12. SOW-0165 - Fresh-chain realtime default parity (decided 2026-11-03: Rust
+    adopts Go's zero floor after a Netdata caller check).
+13. SOW-0066 - v1.0.0 API freeze and release (not scheduled; user decision
     2026-11-03).
-16. SOW-0170 - Rust rewrite of Netdata systemd-journal.plugin (tracked; not
+14. SOW-0166 - Directory realtime seek cost.
+15. SOW-0167 - Go reader eager entry-array load.
+16. SOW-0168 - journalctl follow wait and error parity (decided 2026-11-03:
+    cheap polling first).
+17. SOW-0177 - Report the validated sealed range from verification (tracked
+    2026-11-08 from SOW-0176; needs a public API decision).
+18. SOW-0183 - Rust derived rotation size single owner (tracked 2026-12-02;
+    after the stacked PRs merge).
+19. SOW-0182 - Rust last visible entry without collecting all offsets (tracked
+    2026-12-02; after the stacked PRs merge).
+20. SOW-0170 - Rust rewrite of Netdata systemd-journal.plugin (tracked; not
     now, by user decision 2026-11-03).
+21. SOW-0171 - Continue sealing when reopening a sealed file (tracked; SOW-0156
+    decision N1, 2026-11-03).
+22. SOW-0172 - Rust Log fails late on a relative directory (completed
+    2026-11-04, option A).
+23. SOW-0173 - Rust Registry skips files under a relative directory (completed
+    2026-11-05, option A).
+24. SOW-0174 - Rust Registry unwatch leaves files when the directory key
+    differs (completed 2026-11-06, options A and 2B).
+25. SOW-0175 - Split the journalctl rewrites by responsibility (tracked by user
+    decision 2026-11-07; after SOW-0097).
 
 ## Current
 
-- None.
+None.
 
 ## Pending
 
 - SOW-0066 - V1 Release: v1.0.0 API freeze and release; not scheduled (user
   decision 2026-11-03). Netdata gate is SOW-0164.
-- SOW-0097 - Go Codacy Metric Debt Refactor: real duplicated helpers; cited
-  line numbers need refreshing at activation.
 - SOW-0098 - Rust Legacy Core Duplication Debt: real `jf` duplication; feeds
   SOW-0162.
-- SOW-0122 - Journalctl Performance Followups: unmeasured large-input and
-  `--follow` scalability work for the CLIs.
-- SOW-0123 - Event-Time Lane Fresh-Journal Realtime Clock Seed: Rust floor gap
-  plus Go API parity; plan already prepared.
+- SOW-0166 - Directory Realtime Seek Cost: directory `--since` 17x slower than
+  stock (SOW-0122 measurement).
+- SOW-0167 - Go Reader Eager Entry Array Load: every Go open loads the full
+  entry array.
+- SOW-0168 - Journalctl Follow Wait And Error Parity: decided 2026-11-03
+  (cheap polling first).
 - SOW-0125 - Netdata Filter Operators Gap Analysis: feature analysis; needs
   semantic decisions before implementation.
-- SOW-0137 - Rust Writer Residual Array-Open Performance: unmeasured double
-  array open per append.
-- SOW-0153 - Consumer Documentation Release Clarity: stale `go/v0.3.0` text and
-  Rust writer-state discoverability.
-- SOW-0156 - Fixed-Header Consistency Audit: now includes SOW-0155 tail-offset
-  representability.
-- SOW-0160 - Go XZ Reader Dictionary Allocation: decided 2026-11-03 (Go writer
-  declares 256 KiB).
-- SOW-0161 - File Indexer Source Posting Membership: unproven indexer lead.
 - SOW-0162 - Publishable C Reader Crate: new, 2026-10-31.
 - SOW-0163 - v0.11.0 Release: new, 2026-10-31.
 - SOW-0164 - Netdata SDK-Exclusive Adoption And Vendored Journal Removal:
   supersedes SOW-0049 and SOW-0050. libsystemd stays where available; the SDK
   replaces the vendored reader, with verified feature parity (2026-11-03).
+- SOW-0165 - Fresh-Chain Realtime Default Parity: decided 2026-11-03 (Rust
+  adopts Go's zero floor after a Netdata caller check).
 - SOW-0169 - Pin The Stock journalctl Oracle In Interoperability Matrices:
   decided 2026-11-03 (required `--journalctl PATH`); runs before SOW-0163.
 - SOW-0170 - Rust systemd-journal.plugin Rewrite: tracked 2026-11-03; not now,
   by user decision.
+- SOW-0171 - Continue Sealing When Reopening A Sealed File: tracked
+  2026-11-03 (SOW-0156 decision N1); not scheduled.
+- SOW-0177 - Report The Validated Sealed Range From Verification: tracked from
+  SOW-0176 item I7; needs a public API decision.
+- SOW-0175 - Split The journalctl Rewrites By Responsibility: tracked
+  2026-11-07 (SOW-0097 decision 7); after SOW-0097.
+- SOW-0183 - Rust Derived Rotation Size Single Owner: tracked 2026-12-02 from
+  the SOW-0156 regression; after the stacked PRs merge.
+- SOW-0182 - Rust Last Visible Entry Without Collecting All Offsets: tracked
+  2026-12-02 from the SOW-0176 regression; after the stacked PRs merge.
 
 ## Recently Closed Or Completed
+
+- SOW-0174 - Rust Registry Unwatch Leaves Files When The Directory Key
+  Differs: completed 2026-11-06. Unwatch forgets exactly the files no
+  remaining watch covers, overlapping watches work in any order, failures
+  leave the registry unchanged, and the notify 8.2 stale-entry bug is
+  handled by rebuilding the watcher.
+
+- SOW-0173 - Rust Registry Skips Files Under A Relative Directory: completed
+  2026-11-05. `watch_directory` and `unwatch_directory` resolve a relative
+  directory once at call time. Follow-up: SOW-0174.
+
+- SOW-0160 - Go XZ Reader Dictionary Allocation: completed 2026-11-04. The Go
+  writer declares a 256 KiB XZ dictionary like Rust; Go and Rust reads of new
+  Go-written XZ files use about 4.7-5.9x (Go) and 10.7-12.8x (Rust) less user
+  CPU. Stock journalctl is unaffected.
+
+- SOW-0172 - Rust Log Fails Late On A Relative Directory: completed
+  2026-11-04. Rust `Log` resolves a relative directory once at construction,
+  in default and root modes, and refuses an empty one, matching Go.
+  Follow-up: SOW-0173.
+
+- SOW-0178 - Undecompressible DATA Costs One Field, Not The Entry: completed
+  2026-11-09. Readers drop only the damaged field, as systemd does for zstd and
+  lz4; for corrupt xz the SDK intentionally keeps the entry where systemd fails
+  the read. Regression repaired 2026-11-25 (PR review): Rust source-timestamp
+  and regex queries now skip the field too, and forged lz4 size prefixes are
+  rejected before allocating.
+- SOW-0176 - Single Ownership Follow-ups: completed 2026-11-08; follow-up
+  SOW-0177.
+
+- SOW-0176 - Single Ownership Follow-ups: completed 2026-11-08; follow-up
+  SOW-0177.
+
+- SOW-0097 - Single Ownership Of Journal Behavior: completed 2026-11-08. CLI
+  copies of journal behavior moved into public SDK owners in both languages;
+  export/JSON and `--list-boots` became systemd-faithful and faster; a CI
+  duplication gate guards production code. Follow-ups: SOW-0176, SOW-0175,
+  SOW-0098.
+
+- SOW-0156 - Fixed-Header Consistency Audit: completed 2026-11-03. Both SDKs
+  apply systemd v260.1's writable-open header rules and timestamp ranges, keep
+  new files below 4 GiB (`Log` rotates on the new file-full error), refuse
+  sealed append targets, archive unextendable root-mode actives, and still
+  read and continue every file earlier releases wrote. Follow-ups: SOW-0171,
+  SOW-0172.
+
+- SOW-0153 - Consumer Documentation Release Clarity: completed 2026-11-01.
+- SOW-0122 - Journalctl Performance Followups: completed 2026-11-01;
+  `--list-invocations` 8-120x faster and IDX alignment matches stock.
+- SOW-0161 - File Indexer Source Posting Membership: completed 2026-11-01;
+  source histograms count the captured ENTRY population once per entry.
+- SOW-0137 - Rust Writer Residual Array-Open Performance: completed 2026-11-01.
+  One fewer offset-array open per entry and per regular DATA link; regular
+  writes run 3.9-5.1% fewer instructions with byte-identical output.
+
+- SOW-0123 - Event-Time Lane Fresh Clock Seed: completed 2026-11-01. Rust
+  `Config::with_fresh_realtime_seed_usec` and Go `LogConfig.FreshRealtimeSeedUsec`
+  set a fresh-chain realtime floor; an existing tail wins and seeds at or above
+  2^55 - 1 are rejected. Default difference tracked by SOW-0165.
 
 - SOW-0071 - Runtime Purity And Optional Platform Services: regression
   resolved 2026-11-01. By user decision the partial static purity scan was
