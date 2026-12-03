@@ -244,9 +244,28 @@ Platform behavior:
   still pass Linux stock `journalctl --verify --file` and repository
   interoperability checks before production compatibility is claimed.
 
+Journal behavior helpers, also used by the journalctl rewrites instead of
+their own copies:
+
+- `directory_files(path)` lists the journal files of a directory as systemd
+  does; `unique_files(paths)` removes repeated spellings of the same file,
+  keeping the first.
+- `EntryEncoder` renders systemd export and JSON output;
+  `is_printable_text` is systemd's text-versus-binary rule.
+- `FileReader::list_boots` / `DirectoryReader::list_boots` list boots as
+  `journalctl --list-boots` does.
+- `HeaderCompatibleFlags` / `HeaderIncompatibleFlags` name the header flag
+  bits.
+
 Reader limitations:
 
-- `list_boots` uses file-level boot metadata in this slice;
+- `FileReader::list_boots`, `DirectoryReader::list_boots` and
+  `SdJournalListBoots` list every boot from the `_BOOT_ID` DATA entry arrays,
+  as `journalctl --list-boots` does. A journal with no `_BOOT_ID` DATA lists no
+  boots unless the caller passes `BootListOptions { header_fallback: true }` to
+  the `*_with_options` forms (for a directory, it applies only when no file has
+  `_BOOT_ID` DATA). All of them return an error when the files cannot be read,
+  as Go does;
 - full systemd object-graph verification parity is tracked separately;
 - daemon-only journalctl operations are not implemented.
 
