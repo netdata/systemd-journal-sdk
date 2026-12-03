@@ -366,12 +366,13 @@ impl List {
         journal_file: &JournalFile<M>,
         offsets: &mut Vec<NonZeroU64>,
     ) -> Result<()> {
-        offsets.reserve(self.total_items.get());
-
         let mut node = self.head(journal_file)?;
 
         loop {
             {
+                // Size by each node's real capacity: the header item count
+                // may be damaged, and reserving it can overflow or abort.
+                offsets.reserve(node.len().get());
                 let array = journal_file.reader_offset_array_ref(node.offset())?;
                 let remaining_items = node.remaining_items.get();
                 array.collect_offsets(0, remaining_items, offsets)?;
