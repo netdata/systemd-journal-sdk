@@ -449,3 +449,24 @@ updated a time range for an unregistered file.
 - Artifacts: registry API doc comment updated. Specs, end-user docs, skills
   and `AGENTS.md` need no change, and the ledger is unchanged because the SOW
   stays completed.
+
+### Second Review Pass - 2026-12-03
+
+The PR review found that the reachability check above failed closed when a
+watched child was deleted on disk: `covers` reported "not covered" for the
+vanished path, `outermost` then asked notify to watch it, and every later
+`watch_directory` / `unwatch_directory` call failed with notify's
+`PathNotFound` until the caller unwatched the deleted child.
+
+- Fix: `covers` returns a tri-state `Coverage`. Covered and proven-unreachable
+  (outside the directory, `..`, symlink or non-directory) keep their meaning;
+  a component that cannot be inspected (usually removed) is `Unknown`, which
+  every caller treats as covered, the lexical answer the registry gave before
+  the reachability check. A vanished child therefore needs no notify watch of
+  its own, and its files are neither kept by unwatch nor shielded from the
+  parent's rescan.
+- Test: `deleted_child_does_not_block_unrelated_watch` (watch `a`, watch
+  `a/c`, remove `a/c`, then watch and unwatch an unrelated directory and
+  unwatch the deleted child). Fails with the `mod.rs` change reverted, passes
+  at head.
+- Validation: Rust workspace and Go suites pass.

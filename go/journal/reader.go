@@ -921,10 +921,13 @@ func (r *Reader) nextFromPastEnd() error {
 		r.clearRecoveryEOF()
 		return nil
 	}
-	r.entryIndex = len(r.entryOffsets)
+	at := len(r.entryOffsets)
+	r.entryIndex = at
 	err := r.nextAfterTailRefresh()
-	if errors.Is(err, errEndOfEntries) {
-		r.entryIndex, r.edge = len(r.entryOffsets), edgePastEnd
+	if err != nil {
+		// Any failure, transient or EOF, keeps the seek location, so a retry
+		// cannot land on a row no movement returned.
+		r.entryIndex, r.edge = at, edgePastEnd
 	}
 	return err
 }

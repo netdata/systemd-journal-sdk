@@ -526,3 +526,36 @@ fn future_cursor_seek_has_no_entry_until_moved_back() {
     }
     assert!(failures.is_empty(), "{failures:?}");
 }
+
+/// A match added after a past-end cursor seek applies to the backward step
+/// that resolves the seek location.
+#[test]
+fn match_added_after_past_end_seek_applies_to_previous() {
+    let mut failures = Vec::new();
+    for directory in [false, true] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("journal/system.journal");
+        let mut live = LiveJournal::create(&path, false, 3);
+        live.append(1, Some(b"X=a"));
+        live.append(2, Some(b"X=b"));
+        for (filter, want) in [(b"X=a".as_slice(), Some(1)), (b"X=none".as_slice(), None)] {
+            let mut reader: Box<dyn PositionCursor> = if directory {
+                Box::new(DirectoryReader::open(path.parent().unwrap()).expect("open"))
+            } else {
+                Box::new(FileReader::open(&path).expect("open"))
+            };
+            assert!(reader.step());
+            assert!(reader.step());
+            let cursor = reader.cursor().replace(";i=2;", ";i=3;");
+            reader.seek_cursor_forward(&cursor);
+            reader.add_match(filter);
+            let got = reader.step_back().then(|| reader.realtime());
+            if got != want {
+                failures.push(format!(
+                    "directory={directory}: previous={got:?}, want {want:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
