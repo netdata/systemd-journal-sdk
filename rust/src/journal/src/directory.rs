@@ -1,4 +1,5 @@
 use super::*;
+use crate::boots::{BootRange, order_boots};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 const DIRECTORY_UNIQUE_CACHE_CAPACITY: usize = 8;
@@ -148,16 +149,19 @@ impl DirectoryReader {
         I: IntoIterator<Item = P>,
         P: AsRef<Path>,
     {
+        let paths: Vec<PathBuf> = paths
+            .into_iter()
+            .map(|p| p.as_ref().to_path_buf())
+            .collect();
         let mut files = Vec::new();
-        for path in paths {
-            let path = path.as_ref();
-            if !path.is_file() || !is_journal_file_name(path) {
+        for path in unique_files(&paths) {
+            if !path.is_file() || !is_journal_file_name(&path) {
                 return Err(SdkError::InvalidPath(format!(
                     "not a journal file: {}",
                     path.display()
                 )));
             }
-            files.push(FileReader::open_with_options(path, options)?);
+            files.push(FileReader::open_with_options(&path, options)?);
         }
 
         Self::from_readers(files, false)
@@ -906,40 +910,45 @@ impl DirectoryReader {
         self.unique_cache_builds
     }
 
-    pub fn list_boots(&self) -> Vec<BootInfo> {
-        let mut boots: HashMap<String, (i64, i64)> = HashMap::new();
-        for reader in &self.files {
-            let header = reader.effective_header();
-            if reader.recovery_status().incomplete() && header.n_entries == 0 {
-                continue;
-            }
-            let boot_id = hex::encode(header.tail_entry_boot_id);
-            let first = header.head_entry_realtime as i64;
-            let last = header.tail_entry_realtime as i64;
-            boots
-                .entry(boot_id)
-                .and_modify(|range| {
-                    range.0 = range.0.min(first);
-                    range.1 = range.1.max(last);
-                })
-                .or_insert((first, last));
-        }
+    /// Lists the boots across the directory's files, oldest first, as
+    /// `journalctl --list-boots` does. A boot's first and last entries are the
+    /// ones a `_BOOT_ID` match reaches from the head and from the tail of the
+    /// merged directory order. It does not change matches or the read
+    /// position.
+    pub fn list_boots(&self) -> Result<Vec<BootInfo>> {
+        self.list_boots_with_options(BootListOptions::default())
+    }
 
-        let mut out: Vec<_> = boots
-            .into_iter()
-            .map(|(boot_id, (first_entry, last_entry))| BootInfo {
-                index: 0,
-                boot_id,
-                first_entry,
-                last_entry,
-            })
-            .collect();
-        out.sort_by_key(|boot| boot.first_entry);
-        let base = 1 - out.len() as i64;
-        for (idx, boot) in out.iter_mut().enumerate() {
-            boot.index = base + idx as i64;
+    /// [`Self::list_boots`] with the given options. `header_fallback` applies
+    /// only when no file in the directory has `_BOOT_ID` DATA.
+    pub fn list_boots_with_options(&self, options: BootListOptions) -> Result<Vec<BootInfo>> {
+        let mut merged: HashMap<[u8; 16], BootRange> = HashMap::new();
+        let mut any_data = false;
+        for reader in &self.files {
+            let (ranges, has_data) = reader.boot_ranges()?;
+            any_data |= has_data;
+            for boot in ranges {
+                merged
+                    .entry(boot.boot_id)
+                    .and_modify(|current| {
+                        if self.compare_entry_keys(boot.first, current.first) < 0 {
+                            current.first = boot.first;
+                        }
+                        if self.compare_entry_keys(boot.last, current.last) > 0 {
+                            current.last = boot.last;
+                        }
+                    })
+                    .or_insert(boot);
+            }
         }
-        out
+        if any_data || !options.header_fallback {
+            return Ok(order_boots(merged.values().map(BootRange::times).collect()));
+        }
+        let mut boots = HashMap::new();
+        for reader in &self.files {
+            reader.scan_boot_times(&mut boots)?;
+        }
+        Ok(order_boots(boots.into_values().collect()))
     }
 
     pub fn add_match(&mut self, data: &[u8]) {
@@ -1164,7 +1173,33 @@ pub(super) fn is_journal_file_name(path: &Path) -> bool {
         })
 }
 
-fn collect_journal_files(path: &Path) -> Result<Vec<PathBuf>> {
+/// Lists the journal files a directory read opens, sorted: files directly in
+/// `path` plus files one level down in machine-id subdirectories, the layout
+/// systemd uses under `/var/log/journal`. Symlinks are followed; deeper
+/// directories and names without a journal suffix are ignored. Use it to act
+/// on exactly the files [`DirectoryReader::open`] would read.
+pub fn directory_files(path: impl AsRef<Path>) -> std::io::Result<Vec<PathBuf>> {
+    collect_journal_files(path.as_ref())
+}
+
+/// Returns `paths` without the entries that name a file already listed,
+/// keeping the first spelling. Two paths name the same file when they
+/// canonicalize to the same path; paths that cannot be canonicalized compare
+/// as written. This is the rule `SdJournalOpenFilePaths` applies.
+pub fn unique_files<P: AsRef<Path>>(paths: &[P]) -> Vec<PathBuf> {
+    let mut out = Vec::with_capacity(paths.len());
+    let mut seen = HashSet::with_capacity(paths.len());
+    for path in paths {
+        let path = path.as_ref();
+        let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if seen.insert(key) {
+            out.push(path.to_path_buf());
+        }
+    }
+    out
+}
+
+fn collect_journal_files(path: &Path) -> std::io::Result<Vec<PathBuf>> {
     let entries: Vec<_> = std::fs::read_dir(path)?.collect::<std::io::Result<Vec<_>>>()?;
     let mut files = Vec::new();
 
