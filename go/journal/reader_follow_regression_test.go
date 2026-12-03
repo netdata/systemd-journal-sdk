@@ -227,3 +227,150 @@ func TestFacadeDirectoryFutureCursorFollowsAppend(t *testing.T) {
 		j.Close()
 	}
 }
+
+func appendTaggedRow(t *testing.T, w *Writer, seqnum uint64, tag string) {
+	t.Helper()
+	if err := w.Append(
+		[]Field{StringField("MESSAGE", fmt.Sprintf("row-%d", seqnum)), StringField("TAG", tag)},
+		EntryOptions{Seqnum: seqnum, RealtimeUsec: seqnum, MonotonicUsec: seqnum},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Sync(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// pastEndReader is the movement surface shared by the file, directory and
+// facade readers for the past-end tests.
+type pastEndReader struct {
+	addMatch func(string)
+	seek     func(string) error
+	next     func() (bool, error)
+	prev     func() (bool, error)
+	realtime func() (uint64, error)
+	close    func()
+}
+
+func openPastEndReaders(t *testing.T, root, path string) map[string]pastEndReader {
+	t.Helper()
+	readers := map[string]pastEndReader{}
+	r, err := OpenFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readers["file"] = pastEndReader{
+		addMatch: func(m string) { r.AddMatch([]byte(m)) },
+		seek:     r.SeekCursor, next: r.Step, prev: r.StepBack,
+		realtime: r.GetRealtimeUsec, close: func() { _ = r.Close() },
+	}
+	dr, err := OpenDirectory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readers["directory"] = pastEndReader{
+		addMatch: func(m string) { dr.AddMatch([]byte(m)) },
+		seek:     func(c string) error { return dr.SeekCursorDirection(c, DirectionForward) },
+		next:     dr.Step, prev: dr.StepBack,
+		realtime: dr.GetRealtimeUsec, close: func() { _ = dr.Close() },
+	}
+	j, err := SdJournalOpenDirectory(root, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	move := func(f func(*sdJournal) (int, error)) func() (bool, error) {
+		return func() (bool, error) { n, err := f(j); return n == 1, err }
+	}
+	readers["facade"] = pastEndReader{
+		addMatch: func(m string) {
+			if err := SdJournalAddMatch(j, []byte(m)); err != nil {
+				t.Fatal(err)
+			}
+		},
+		seek: func(c string) error { return SdJournalSeekCursor(j, c) },
+		next: move(SdJournalNext), prev: move(SdJournalPrevious),
+		realtime: func() (uint64, error) { return SdJournalGetRealtimeUsec(j) },
+		close:    func() { _ = j.Close() },
+	}
+	return readers
+}
+
+// With a match installed, a forward read after a past-end cursor seek returns
+// the first matching appended row, not the second.
+func TestPastEndCursorFilteredForwardReturnsFirstAppend(t *testing.T) {
+	for _, name := range []string{"file", "directory", "facade"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "a.journal")
+			w := maintainerWriter(t, path, 1)
+			appendTaggedRow(t, w, 1, "x")
+			r := openPastEndReaders(t, root, path)[name]
+			defer r.close()
+			r.addMatch("TAG=x")
+			if err := r.seek(fmt.Sprintf("s=%s;i=2;t=2", maintainerSeqnumID.String())); err != nil {
+				t.Fatal(err)
+			}
+			appendTaggedRow(t, w, 2, "x")
+			appendTaggedRow(t, w, 3, "x")
+			ok, err := r.next()
+			got, rtErr := r.realtime()
+			if !ok || err != nil || rtErr != nil || got != 2 {
+				t.Fatalf("next=%v,%v realtime=%d,%v; want true,nil 2", ok, err, got, rtErr)
+			}
+		})
+	}
+}
+
+// A match added after a past-end cursor seek applies to previous.
+func TestPastEndCursorMatchAddedAfterSeekAppliesToPrevious(t *testing.T) {
+	for _, name := range []string{"file", "directory", "facade"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "a.journal")
+			w := maintainerWriter(t, path, 1)
+			appendTaggedRow(t, w, 1, "a")
+			appendTaggedRow(t, w, 2, "b")
+			r := openPastEndReaders(t, root, path)[name]
+			defer r.close()
+			if err := r.seek(fmt.Sprintf("s=%s;i=3;t=3", maintainerSeqnumID.String())); err != nil {
+				t.Fatal(err)
+			}
+			r.addMatch("TAG=a")
+			ok, err := r.prev()
+			got, rtErr := r.realtime()
+			if !ok || err != nil || rtErr != nil || got != 1 {
+				t.Fatalf("previous=%v,%v realtime=%d,%v; want true,nil 1", ok, err, got, rtErr)
+			}
+		})
+	}
+}
+
+// Refresh while past the end keeps the seek location: no entry is current,
+// and the next forward step returns the appended row.
+func TestPastEndCursorSurvivesRefresh(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "a.journal")
+	w := maintainerWriter(t, path, 1)
+	maintainerAppend(t, w, 1, 1)
+	r, err := OpenFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := r.SeekCursor(fmt.Sprintf("s=%s;i=2;t=2", maintainerSeqnumID.String())); err != nil {
+		t.Fatal(err)
+	}
+	maintainerAppend(t, w, 2, 2)
+	if _, err := r.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.GetRealtimeUsec(); err == nil {
+		t.Fatal("an entry is current after Refresh at a past-end location")
+	}
+	if ok, err := r.Step(); !ok || err != nil {
+		t.Fatalf("step=%v,%v", ok, err)
+	}
+	if got, err := r.GetRealtimeUsec(); got != 2 || err != nil {
+		t.Fatalf("realtime=%d,%v want 2", got, err)
+	}
+}
