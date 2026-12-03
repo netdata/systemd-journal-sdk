@@ -81,7 +81,8 @@ order; the user may reorder it.
   configured boot after recovery and scope monotonic clamping to the effective
   entry boot. The PR #30 follow-up recovered the boot floor when tail
   metadata is missing, enabled Go's mmap-first lookup, and gated compact
-  verification on tool support. Both SDKs and stock verification passed.
+  verification on tool support. The Go crash regression also keeps the
+  stock check separate and meets the Codacy test metric limits.
 
 - SOW-0180 - Journal writer failed-constructor cleanup: completed.
   Ports the Go fix to the SDK default-branch base and verifies both SDKs release resources.

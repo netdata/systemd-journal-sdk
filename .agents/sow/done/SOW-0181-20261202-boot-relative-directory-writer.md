@@ -228,3 +228,42 @@ recovered active clocks and interleaved boots passed, as did Go vet. The
 unprivileged Linux Rust writer suite passed 109 tests and one doctest. Stock
 journalctl 261.3 verified the Go and Rust regression output. The SOW audit
 reported a clean result. No dependency or consumer pin changed.
+
+
+## Regression - 2026-12-03
+
+The user requested the Go test cleanup after reviewing Codacy on SDK PR #30.
+At netdata/systemd-journal-sdk @ a10d45af0d1271e1146b6277a11ebc83c0a0086a,
+go/journal/log_boot_test.go:45 places fixture startup, three writing phases,
+file readback and output assertions in one closure. Codacy measured 110 lines
+and complexity 30 against limits of 100 and 20. The same test already ran
+stock journalctl six times on systemd 261.3. On 249.11 the existence-only
+check invoked an incompatible verifier and failed both modes.
+
+Pre-implementation gate: ready. Separate fixture setup, write/reopen phases
+and readback assertions into small Go test helpers. Keep both machine and
+owner modes, abrupt exit, structured and raw options, same-boot restart,
+sequence, monotonic and _BOOT_ID assertions, and index plus stock validation.
+Reuse the existing compact-tool gate in a stock-only subtest. No new test
+scenario, product behavior, Rust code or Netdata pin change is in scope.
+Only synthetic temporary journals are used. Compare the same Lizard analysis
+before and after, run focused Go and stock-tool regressions, and audit the
+completed SOW. Existing public docs and product spec already describe the
+tested behavior.
+
+
+Validation and disposition:
+
+- Lizard 1.26.1 reproduced Codacy's 110 lines and complexity 30 on the
+  original Go test. The rewritten file has a highest routine length of 33
+  and a highest complexity of 9, below both Codacy limits.
+- Focused Go boot recovery and interleaving race tests and journal vet passed.
+  Linux systemd 249.11 ran both SDK crash-recovery cases and skipped only
+  the two stock verification subtests. Systemd 261.3 ran and passed all
+  six stock file verification calls after the change.
+- Reviewed the original and new append sequences and checked all old test
+  requirements against the new helpers. Kept the same failure and readback
+  assertions, compact layout, fixture identities and stock-tool coverage.
+  No product, Rust, specification, dependency or Netdata pin change. Updated
+  the completion indexes and used only synthetic journals and scratch data.
+  The active SOW audit reported SOW initialization complete and clean.
