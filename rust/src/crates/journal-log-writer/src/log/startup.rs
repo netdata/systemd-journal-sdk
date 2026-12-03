@@ -57,13 +57,10 @@ pub(super) struct ActiveFile {
 
 impl ActiveFile {
     /// Opens an existing online journal file for append.
-    pub(super) fn open(
-        repository_file: repository::File,
-        fallback_boot_id: uuid::Uuid,
-    ) -> Result<Self> {
+    pub(super) fn open(repository_file: repository::File, boot_id: uuid::Uuid) -> Result<Self> {
         let journal_file =
             JournalFile::<MmapMut>::open_for_append(&repository_file, 8 * 1024 * 1024)?;
-        Self::activate_opened(repository_file, journal_file, fallback_boot_id)
+        Self::activate_opened(repository_file, journal_file, boot_id)
     }
 
     /// Begins mutation of an already opened journal. Callers that distinguish
@@ -71,16 +68,12 @@ impl ActiveFile {
     pub(super) fn activate_opened(
         repository_file: repository::File,
         mut journal_file: JournalFile<MmapMut>,
-        fallback_boot_id: uuid::Uuid,
+        boot_id: uuid::Uuid,
     ) -> Result<Self> {
         use journal_core::file::JournalState;
         journal_file.journal_header_mut().state = JournalState::Online as u8;
         let header = journal_file.journal_header_ref();
         let next_seqnum = header.tail_entry_seqnum.saturating_add(1);
-        let mut boot_id = uuid::Uuid::from_bytes(header.tail_entry_boot_id);
-        if boot_id.is_nil() {
-            boot_id = fallback_boot_id;
-        }
         let writer = JournalWriter::new(&mut journal_file, next_seqnum, boot_id)?;
 
         let header = journal_file.journal_header_ref();
@@ -318,18 +311,6 @@ pub(super) fn open_existing_active_for_config(
     open_existing_active_file(chain, repository_file, boot_id, !config.root_retention)
 }
 
-pub(super) fn adopt_active_file_identity(
-    active_file: &ActiveFile,
-    boot_id: &mut uuid::Uuid,
-    seqnum_id: &mut uuid::Uuid,
-    current_seqnum: &mut u64,
-) {
-    let header = active_file.journal_file.journal_header_ref();
-    *boot_id = active_file.writer.boot_id();
-    *seqnum_id = uuid::Uuid::from_bytes(header.seqnum_id);
-    *current_seqnum = header.tail_entry_seqnum;
-}
-
 pub(super) fn rotation_state_for_active(
     rotation_policy: &RotationPolicy,
     active_file: Option<&ActiveFile>,
@@ -354,16 +335,6 @@ pub(super) fn initial_log_clock(chain: &OwnedChain, config: &Config) -> Result<R
     }
 }
 
-pub(super) fn initial_last_monotonic(
-    chain: &OwnedChain,
-    boot_id: uuid::Uuid,
-    strict_systemd_naming: bool,
-) -> Result<u64> {
-    Ok(chain
-        .tail_monotonic_for_boot(boot_id, strict_systemd_naming)?
-        .unwrap_or(0))
-}
-
 pub(super) struct StartupActiveFile {
     pub(super) active_file: Option<ActiveFile>,
     pub(super) boot_id: uuid::Uuid,
@@ -380,7 +351,7 @@ pub(super) struct StartupState {
     pub(super) seqnum_id: uuid::Uuid,
     pub(super) current_seqnum: u64,
     pub(super) clock: RealtimeClock,
-    pub(super) last_monotonic_usec: u64,
+    pub(super) last_boot_clock: Option<(uuid::Uuid, u64)>,
 }
 
 pub(super) fn normalize_config(mut config: Config) -> Result<Config> {
@@ -398,8 +369,7 @@ pub(super) fn open_startup_active_file(
     chain: &mut OwnedChain,
     config: &Config,
 ) -> Result<StartupActiveFile> {
-    let (mut boot_id, mut seqnum_id, mut current_seqnum) =
-        initial_sequence_identity(chain, config)?;
+    let (boot_id, mut seqnum_id, mut current_seqnum) = initial_sequence_identity(chain, config)?;
     replace_strict_online_chain_file(
         chain,
         config.strict_systemd_naming,
@@ -408,12 +378,9 @@ pub(super) fn open_startup_active_file(
     )?;
     let active_file = open_existing_active_for_config(chain, config, boot_id)?;
     if let Some(active_file) = &active_file {
-        adopt_active_file_identity(
-            active_file,
-            &mut boot_id,
-            &mut seqnum_id,
-            &mut current_seqnum,
-        );
+        let header = active_file.journal_file.journal_header_ref();
+        seqnum_id = uuid::Uuid::from_bytes(header.seqnum_id);
+        current_seqnum = header.tail_entry_seqnum;
     }
 
     Ok(StartupActiveFile {
@@ -438,8 +405,7 @@ pub(super) fn build_startup_state(path: &Path, config: Config) -> Result<Startup
     let startup_active = open_startup_active_file(&mut chain, &config)?;
     let rotation_state =
         rotation_state_for_active(&config.rotation_policy, startup_active.active_file.as_ref());
-    let last_monotonic_usec =
-        initial_last_monotonic(&chain, startup_active.boot_id, config.strict_systemd_naming)?;
+    let last_boot_clock = chain.tail_boot_clock(config.strict_systemd_naming)?;
     let clock = initial_log_clock(&chain, &config)?;
 
     Ok(StartupState {
@@ -451,6 +417,6 @@ pub(super) fn build_startup_state(path: &Path, config: Config) -> Result<Startup
         seqnum_id: startup_active.seqnum_id,
         current_seqnum: startup_active.current_seqnum,
         clock,
-        last_monotonic_usec,
+        last_boot_clock,
     })
 }
