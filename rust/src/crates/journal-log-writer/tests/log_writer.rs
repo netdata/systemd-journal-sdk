@@ -361,3 +361,6 @@ mod lifecycle;
 mod naming;
 #[path = "log_writer/rotation_retention.rs"]
 mod rotation_retention;
+
+#[path = "log_writer/interleaved_boot.rs"]
+mod interleaved_boot;

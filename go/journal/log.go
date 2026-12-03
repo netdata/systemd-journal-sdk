@@ -244,6 +244,8 @@ type Log struct {
 	retentionWriter *Writer
 	lastRealtime    uint64
 	lastMonotonic   uint64
+	lastBootID      UUID
+	hasTailEntry    bool
 }
 
 func (l *Log) writable() error {
@@ -348,7 +350,7 @@ func NewLog(dir string, config LogConfig) (_ *Log, openErr error) {
 		return nil, err
 	}
 	if config.OpenMode == LogOpenEager && l.writer == nil {
-		if err := l.ensureWriter(l.entryOptionsForAppend(EntryOptions{}), LogLifecycleReasonEagerOpen); err != nil {
+		if err := l.ensureWriter(EntryOptions{RealtimeUsec: l.entryRealtimeForAppend(EntryOptions{})}, LogLifecycleReasonEagerOpen); err != nil {
 			return nil, err
 		}
 	}
@@ -472,13 +474,17 @@ func (l *Log) applyChainTailState(state chainState, explicitHeadSeqnum, explicit
 	if !explicitSeqnumID {
 		l.options.SeqnumID = state.seqnumID
 	}
+	l.setTailClock(state.tailBootID, state.tailRealtime, state.tailMonotonic, state.tailSeqnum > 0)
+}
+
+func (l *Log) setTailClock(bootID UUID, realtime, monotonic uint64, hasEntry bool) {
+	l.lastBootID = bootID
 	// A zero-entry tail has no realtime; keep the fresh seed, as Rust does.
-	if state.tailRealtime != 0 {
-		l.lastRealtime = state.tailRealtime
+	if realtime != 0 {
+		l.lastRealtime = realtime
 	}
-	if state.tailBootID == l.options.BootID {
-		l.lastMonotonic = state.tailMonotonic
-	}
+	l.lastMonotonic = monotonic
+	l.hasTailEntry = hasEntry
 }
 
 func (l *Log) openStrictChainActive(state chainState) error {
@@ -561,11 +567,7 @@ func (l *Log) replaceActiveFile(path string) error {
 	if header.nEntries > 0 && header.tailEntrySeqnum >= currentTail {
 		l.options.SeqnumID = header.seqnumID
 		l.options.HeadSeqnum = header.tailEntrySeqnum + 1
-		if !isZeroUUID(header.tailEntryBootID) {
-			l.options.BootID = header.tailEntryBootID
-		}
-		l.lastRealtime = header.tailEntryRealtime
-		l.lastMonotonic = header.tailEntryMonotonic
+		l.setTailClock(header.tailEntryBootID, header.tailEntryRealtime, header.tailEntryMonotonic, true)
 	}
 
 	return l.disposeActiveFile(path)
@@ -606,13 +608,9 @@ func disposedJournalPath(path string, attempt int) string {
 func (l *Log) attachOpenedWriter(w *Writer) {
 	l.writer = w
 	l.options.SeqnumID = w.header.seqnumID
-	l.options.BootID = w.bootID
 	l.options.HeadSeqnum = w.nextSeqnum
 	l.entriesInFile = int(w.header.nEntries)
-	if w.header.tailEntryRealtime != 0 {
-		l.lastRealtime = w.header.tailEntryRealtime
-	}
-	l.lastMonotonic = w.header.tailEntryMonotonic
+	l.setTailClock(w.header.tailEntryBootID, w.header.tailEntryRealtime, w.header.tailEntryMonotonic, true)
 }
 
 func (l *Log) discardEmptyOpenedWriter(w *Writer) error {
@@ -649,7 +647,10 @@ func (l *Log) Append(fields []Field, opts EntryOptions) error {
 		return err
 	}
 	fields = preparedFields
-	opts = l.entryOptionsForAppend(opts)
+	opts, err = l.entryOptionsForAppend(opts)
+	if err != nil {
+		return err
+	}
 	if err := l.enforceRetentionOnOpen(); err != nil {
 		return err
 	}
@@ -664,7 +665,7 @@ func (l *Log) Append(fields []Field, opts EntryOptions) error {
 	if err := l.enforceRetentionOnOpen(); err != nil {
 		return err
 	}
-	fields = appendLogMetadataFields(fields, l.entryBootIDForAppend(opts), opts.SourceRealtimeUsec)
+	fields = appendLogMetadataFields(fields, opts.BootID, opts.SourceRealtimeUsec)
 	if err := l.writer.Append(fields, opts); err != nil {
 		return l.recordFailure(err)
 	}
@@ -687,7 +688,10 @@ func (l *Log) AppendRaw(payloads [][]byte, opts EntryOptions) error {
 		return err
 	}
 	payloads = preparedPayloads
-	opts = l.entryOptionsForAppend(opts)
+	opts, err = l.entryOptionsForAppend(opts)
+	if err != nil {
+		return err
+	}
 	if err := l.enforceRetentionOnOpen(); err != nil {
 		return err
 	}
@@ -702,7 +706,7 @@ func (l *Log) AppendRaw(payloads [][]byte, opts EntryOptions) error {
 	if err := l.enforceRetentionOnOpen(); err != nil {
 		return err
 	}
-	payloads = appendLogMetadataPayloads(payloads, l.entryBootIDForAppend(opts), opts.SourceRealtimeUsec)
+	payloads = appendLogMetadataPayloads(payloads, opts.BootID, opts.SourceRealtimeUsec)
 	if err := l.writer.AppendRaw(payloads, opts); err != nil {
 		return l.recordFailure(err)
 	}
@@ -922,13 +926,11 @@ func (l *Log) rotate(entryOpts EntryOptions) error {
 	}
 	nextSeqnum := l.writer.nextSeqnum
 	seqnumID := l.writer.header.seqnumID
-	bootID := l.writer.bootID
 	archivedPath, err := l.archiveActive()
 	if err != nil {
 		return err
 	}
 	l.options.SeqnumID = seqnumID
-	l.options.BootID = bootID
 	l.options.HeadSeqnum = nextSeqnum
 	if err := l.ensureWriter(entryOpts, LogLifecycleReasonRotation); err != nil {
 		return err
@@ -948,8 +950,8 @@ func (l *Log) rotate(entryOpts EntryOptions) error {
 func (l *Log) captureAppendState() {
 	l.options.HeadSeqnum = l.writer.nextSeqnum
 	l.entriesInFile = int(l.writer.header.nEntries)
-	l.lastRealtime = l.writer.header.tailEntryRealtime
-	l.lastMonotonic = l.writer.header.tailEntryMonotonic
+	header := &l.writer.header
+	l.setTailClock(header.tailEntryBootID, header.tailEntryRealtime, header.tailEntryMonotonic, true)
 }
 
 func (l *Log) archiveActive() (string, error) {
@@ -961,7 +963,6 @@ func (l *Log) archiveActive() (string, error) {
 	}
 	nextSeqnum := l.writer.nextSeqnum
 	seqnumID := l.writer.header.seqnumID
-	bootID := l.writer.bootID
 	archivePath := l.activePath()
 	if l.strict {
 		archivePath = l.archivePathFor(l.writer.header)
@@ -970,7 +971,6 @@ func (l *Log) archiveActive() (string, error) {
 		l.recordFailure(err)
 		if l.writer.closed {
 			l.options.SeqnumID = seqnumID
-			l.options.BootID = bootID
 			l.options.HeadSeqnum = nextSeqnum
 			l.writer = nil
 			l.retentionWriter = nil
@@ -986,20 +986,34 @@ func (l *Log) archiveActive() (string, error) {
 	return archivePath, nil
 }
 
-func (l *Log) entryOptionsForAppend(opts EntryOptions) EntryOptions {
-	realtimeSet := opts.RealtimeUsecSet || opts.RealtimeUsec != 0
-	if !realtimeSet {
-		opts.RealtimeUsec = uint64(time.Now().UnixMicro())
+func (l *Log) entryRealtimeForAppend(opts EntryOptions) uint64 {
+	realtime := opts.RealtimeUsec
+	if realtime == 0 && !opts.RealtimeUsecSet {
+		realtime = uint64(time.Now().UnixMicro())
 	}
-	if opts.RealtimeUsec <= l.lastRealtime {
-		opts.RealtimeUsec = l.lastRealtime + 1
+	if realtime <= l.lastRealtime {
+		return l.lastRealtime + 1
 	}
-	monotonicSet := opts.MonotonicUsecSet || opts.MonotonicUsec != 0
-	if monotonicSet && opts.MonotonicUsec <= l.lastMonotonic {
-		opts.MonotonicUsec = l.lastMonotonic + 1
+	return realtime
+}
+
+func (l *Log) entryOptionsForAppend(opts EntryOptions) (EntryOptions, error) {
+	if isZeroUUID(opts.BootID) {
+		opts.BootID = l.options.BootID
+	}
+	opts.RealtimeUsec = l.entryRealtimeForAppend(opts)
+	floor, found, err := l.bootMonotonicFloor(opts.BootID)
+	if err != nil {
+		return opts, err
+	}
+	if found && opts.MonotonicUsec <= floor {
+		if floor == ^uint64(0) {
+			return opts, ErrMonotonicUsecOverflow
+		}
+		opts.MonotonicUsec = floor + 1
 		opts.MonotonicUsecSet = true
 	}
-	return opts
+	return opts, nil
 }
 
 func durationUsec(d time.Duration) uint64 {
@@ -1162,13 +1176,6 @@ func deriveRotationPolicy(rotation RotationPolicy, retention RetentionPolicy, co
 		resolved.MaxDuration = &duration
 	}
 	return resolved
-}
-
-func (l *Log) entryBootIDForAppend(opts EntryOptions) UUID {
-	if !isZeroUUID(opts.BootID) {
-		return opts.BootID
-	}
-	return l.options.BootID
 }
 
 func appendLogMetadataFields(fields []Field, bootID UUID, sourceRealtimeUsec uint64) []Field {
