@@ -2146,11 +2146,17 @@ func (r *Reader) classifyDataForAccumulator(dataOffset uint64, acc *explorerAccu
 	stats.DataCacheMisses++
 	stats.DataPayloadsLoaded++
 	header, err := r.readDataHeaderAt(dataOffset)
-	if err != nil {
-		return offsetClass{}, err
+	var payload []byte
+	if err == nil {
+		payload, err = r.readDataPayloadWithHeader(dataOffset, header)
 	}
-	payload, err := r.readDataPayloadWithHeader(dataOffset, header)
 	if err != nil {
+		// A bad DATA object costs its field, as in the entry readers.
+		if recoverableEntryDataError(err) {
+			class := offsetClass{kind: offsetClassIrrelevant}
+			acc.offsetCache.insert(dataOffset, class)
+			return class, nil
+		}
 		return offsetClass{}, err
 	}
 	if header.object.flag&(objectCompressedXZ|objectCompressedLZ4|objectCompressedZSTD) != 0 {
@@ -2915,6 +2921,10 @@ func parseSourceRealtime(value []byte) *uint64 {
 	return &parsed
 }
 
+// effectiveRealtimeFromScan applies the Netdata systemd-journal plugin rule: a
+// non-zero _SOURCE_REALTIME_TIMESTAMP earlier than the commit time wins. The
+// journalctl rewrites follow systemd's display rule instead; the two contracts
+// differ on purpose, so do not merge them.
 func effectiveRealtimeFromScan(sourceRealtime *uint64, commitRealtime uint64) uint64 {
 	if sourceRealtime != nil && *sourceRealtime != 0 && *sourceRealtime < commitRealtime {
 		return *sourceRealtime
