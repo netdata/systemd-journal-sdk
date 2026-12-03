@@ -244,9 +244,28 @@ Platform behavior:
   still pass Linux stock `journalctl --verify --file` and repository
   interoperability checks before production compatibility is claimed.
 
+Journal behavior helpers, also used by the journalctl rewrites instead of
+their own copies:
+
+- `directory_files(path)` lists the journal files of a directory as systemd
+  does; `unique_files(paths)` removes repeated spellings of the same file,
+  keeping the first.
+- `EntryEncoder` renders systemd export and JSON output;
+  `is_printable_text` is systemd's text-versus-binary rule.
+- `FileReader::list_boots` / `DirectoryReader::list_boots` list boots as
+  `journalctl --list-boots` does.
+- `HeaderCompatibleFlags` / `HeaderIncompatibleFlags` name the header flag
+  bits.
+
 Reader limitations:
 
-- `list_boots` uses file-level boot metadata in this slice;
+- `FileReader::list_boots`, `DirectoryReader::list_boots` and
+  `SdJournalListBoots` list every boot from the `_BOOT_ID` DATA entry arrays,
+  as `journalctl --list-boots` does. A journal with no `_BOOT_ID` DATA lists no
+  boots unless the caller passes `BootListOptions { header_fallback: true }` to
+  the `*_with_options` forms (for a directory, it applies only when no file has
+  `_BOOT_ID` DATA). All of them return an error when the files cannot be read,
+  as Go does;
 - full systemd object-graph verification parity is tracked separately;
 - daemon-only journalctl operations are not implemented.
 
@@ -301,6 +320,11 @@ unsupported, `Log` follows journald's reliable-open behavior: it uses readable
 header metadata to continue sequence identity where possible, moves the old
 active file to a collision-safe `*.journal~` disposed name, and creates a fresh
 active file. Direct low-level append-open still returns an unsupported error.
+Unsupported includes the systemd writable-open refusals
+listed in the [Writer APIs wiki page](../docs/Writer-APIs.md); an out-of-range
+tail timestamp in the old file is not used as a clock floor. Root-retention
+logs archive such a file under its archive name instead, because their
+inventory rejects set-aside files.
 Unset rotation and retention limits are disabled. Retention counts the tracked
 active/current file in file-count and committed-byte limits, but deletion only
 selects older unprotected files owned by the configured source; the tracked

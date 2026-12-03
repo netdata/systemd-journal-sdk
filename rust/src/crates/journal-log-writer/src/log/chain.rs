@@ -115,6 +115,16 @@ fn tail_state_from_raw_header(file: &repository::File) -> Option<TailState> {
     })
 }
 
+/// A disposed chain-named file keeps `<source>@...` in its stem, which the
+/// repository parses as an unknown source. Retention must still bound it.
+fn is_disposed_chain_file(file: &repository::File, source_name: &str) -> bool {
+    file.is_disposed()
+        && Path::new(file.path())
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(&format!("{source_name}@")))
+}
+
 impl OwnedChain {
     pub(super) fn new(path: PathBuf, machine_id: Uuid, source: Source) -> Result<Self> {
         #[cfg(debug_assertions)]
@@ -147,7 +157,9 @@ impl OwnedChain {
             let Some(file) = repository::File::from_path(&file_path) else {
                 continue;
             };
-            if file.origin().source != chain.source {
+            if file.origin().source != chain.source
+                && !is_disposed_chain_file(&file, &chain.source_name)
+            {
                 continue;
             }
 
@@ -229,8 +241,10 @@ impl OwnedChain {
         let Some(tail) = self.tail_state(include_active)? else {
             return Ok(None);
         };
+        // Tails outside systemd's range, which earlier releases could write,
+        // are not clock floors: they would push every new entry out of range.
         let realtime = tail.tail_realtime;
-        if realtime == 0 {
+        if !journal_core::file::valid_realtime(realtime) {
             Ok(None)
         } else {
             Ok(Some(Microseconds::new(realtime)))
@@ -322,6 +336,61 @@ impl OwnedChain {
         self.dispose_file(file)
     }
 
+    /// Root inventory refuses disposed files, so root mode keeps an active file
+    /// it cannot extend as history under its archive name. The archive-only
+    /// open skips the append-target rules, so files earlier releases wrote stay
+    /// retainable.
+    pub(super) fn archive_unsupported_active_file(
+        &mut self,
+        file: &repository::File,
+        sync_on_archive: bool,
+    ) -> Result<()> {
+        let mut journal_file =
+            JournalFile::<journal_core::file::MmapMut>::open_for_archive(file, 8 * 1024 * 1024)?;
+        let header = journal_file.journal_header_ref();
+        let (seqnum_id, head_seqnum, head_realtime, n_entries) = (
+            Uuid::from_bytes(header.seqnum_id),
+            header.head_entry_seqnum,
+            header.head_entry_realtime,
+            header.n_entries,
+        );
+        if n_entries == 0 {
+            drop(journal_file);
+            match std::fs::remove_file(file.path()) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
+            sync_directory(&self.path)?;
+            self.remove_tracked_file(file);
+            return Ok(());
+        }
+        let target = create_chain_file(
+            &self.path,
+            &self.source_name,
+            seqnum_id,
+            head_seqnum,
+            head_realtime,
+        )
+        .ok_or_else(|| {
+            WriterError::FileCreation(format!(
+                "failed to create archived journal file name in {}",
+                self.path.display()
+            ))
+        })?;
+        if std::fs::symlink_metadata(target.path()).is_ok() {
+            return Err(WriterError::InvalidPath(format!(
+                "{}: archive target already exists",
+                target.path()
+            )));
+        }
+        journal_file.journal_header_mut().state = JournalState::Archived as u8;
+        super::sync_archive_journal_file(sync_on_archive, &mut journal_file)?;
+        drop(journal_file);
+        self.archive_file(file, seqnum_id, head_seqnum, head_realtime)?;
+        Ok(())
+    }
+
     fn dispose_file(&mut self, file: &repository::File) -> Result<()> {
         let source = Path::new(file.path());
         if !source.exists() {
@@ -331,7 +400,7 @@ impl OwnedChain {
 
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
+            .map(|duration| duration.as_micros())
             .unwrap_or(0);
         let source_text = file.path();
         let stem = source_text.strip_suffix(".journal").unwrap_or(source_text);
@@ -725,6 +794,51 @@ fn sync_directory(_path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Paired with Go TestRetentionCountsAndDeletesDisposedFilesFirst.
+    #[test]
+    fn retention_counts_and_deletes_disposed_files_first() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let machine_id = Uuid::new_v4();
+        let path = tmp.path().join(machine_id.to_string());
+        fs::create_dir(&path).expect("create machine-id dir");
+        let archived = create_chain_file(&path, "system", machine_id, 1, 1).expect("chain file");
+        fs::write(archived.path(), b"journal").expect("write archive");
+        let stamp = 1_700_000_000_000_000_u64;
+        let chain_name = format!(
+            "system@{:032x}-{:016x}-{:016x}@{stamp:016x}-{:016x}.journal~",
+            1, 1, 1, 2
+        );
+        let strict_name = format!("system@{stamp:016x}-{:016x}.journal~", 1);
+        let foreign = format!("other@{stamp:016x}-{:016x}.journal~", 1);
+        for name in [&chain_name, &strict_name, &foreign] {
+            fs::write(path.join(name), b"x").expect("write disposed");
+        }
+
+        let mut chain =
+            OwnedChain::new(path.clone(), machine_id, Source::System).expect("create chain");
+        assert_eq!(chain.inner.len(), 3, "foreign source is not counted");
+        assert!(
+            chain
+                .delete_oldest_file(None)
+                .expect("delete")
+                .unwrap()
+                .is_disposed()
+        );
+        assert!(
+            chain
+                .delete_oldest_file(None)
+                .expect("delete")
+                .unwrap()
+                .is_disposed()
+        );
+        assert!(!path.join(&chain_name).exists());
+        assert!(!path.join(&strict_name).exists());
+        assert!(path.join(&foreign).exists());
+        assert!(Path::new(archived.path()).exists());
+    }
 
     #[cfg(unix)]
     #[test]

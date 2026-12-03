@@ -19,7 +19,9 @@ pub(super) fn boot_id_payload(boot_id: Uuid) -> [u8; 41] {
 impl Log {
     pub(super) fn clamp_boot_monotonic(&self, boot_id: Uuid, monotonic: u64) -> Result<u64> {
         match self.boot_monotonic_floor(boot_id)? {
-            Some(floor) if monotonic <= floor => {
+            // Out-of-range values, which earlier releases could write, are no
+            // floor: they would push every new entry out of range.
+            Some(floor) if journal_core::file::valid_monotonic(floor) && monotonic <= floor => {
                 Ok(floor.checked_add(1).ok_or(JournalError::InvalidField)?)
             }
             _ => Ok(monotonic),

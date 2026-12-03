@@ -15,6 +15,18 @@ pub enum JournalError {
     #[error("unsupported journal file")]
     UnsupportedJournalFile,
 
+    /// An entry realtime of zero or at least 2^55, or a monotonic time of at
+    /// least 2^55 (systemd's `VALID_REALTIME`/`VALID_MONOTONIC`). Returned
+    /// before any file mutation; the writer stays usable.
+    #[error("entry timestamp out of range")]
+    TimestampOutOfRange,
+
+    /// The entry could grow the file to 4 GiB, the limit of compact offsets and
+    /// of the 32-bit tail entry array hint. Returned before any file mutation;
+    /// the writer stays usable. Continue in a new file; `Log` does that itself.
+    #[error("journal file full")]
+    JournalFileFull,
+
     #[error("invalid object type")]
     InvalidObjectType,
 
@@ -118,3 +130,19 @@ impl<T: zerocopy::KnownLayout> From<zerocopy::SizeError<&[u8], T>> for JournalEr
 }
 
 pub type Result<T> = std::result::Result<T, JournalError>;
+
+impl JournalError {
+    /// A bad DATA object behind one entry item: readers drop that field and
+    /// keep the entry, as sd_journal_enumerate_data does for -EBADMSG. Corrupt
+    /// xz is included although systemd reports it as -ENOMEM (SOW-0178).
+    pub fn is_recoverable_entry_data(&self) -> bool {
+        matches!(
+            self,
+            JournalError::InvalidOffset
+                | JournalError::InvalidObjectSize(_)
+                | JournalError::InvalidObjectType
+                | JournalError::ObjectExceedsFileBounds
+                | JournalError::DecompressorError
+        )
+    }
+}
