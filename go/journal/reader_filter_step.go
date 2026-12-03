@@ -149,7 +149,9 @@ func (r *Reader) liveRefreshAllowed() bool {
 // parkFilteredAtEdge keeps the last returned entry as the location after a
 // filtered movement found nothing, matching the unfiltered position contract.
 func (r *Reader) parkFilteredAtEdge(direction Direction) {
-	if r.edge == edgeTail {
+	// A past-end seek location stays put; a refresh may have moved
+	// entryIndex onto rows no movement has returned.
+	if r.edge == edgeTail || r.edge == edgePastEnd {
 		return
 	}
 	if _, err := r.locationOffset(); err != nil {
@@ -207,6 +209,21 @@ func (r *Reader) filteredOffset(direction Direction) (uint64, error) {
 		}
 		f.walkValid = false
 		return seekFilterRealtime(f.expr, r, r.entryOffsets[index], direction)
+	} else if r.edge == edgePastEnd {
+		// The location sits before entryOffsets[entryIndex]: rows a refresh
+		// appended since the seek start there and must be found inclusively.
+		reset = true
+		if direction == DirectionForward {
+			if r.entryIndex >= len(r.entryOffsets) {
+				return 0, nil
+			}
+			needle = r.entryOffsets[r.entryIndex]
+		} else {
+			if r.entryIndex <= 0 || r.entryIndex > len(r.entryOffsets) {
+				return 0, nil
+			}
+			needle = r.entryOffsets[r.entryIndex-1]
+		}
 	} else if r.edge == edgeTail || r.entryIndex >= len(r.entryOffsets) {
 		if direction == DirectionForward {
 			return 0, nil
