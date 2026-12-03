@@ -508,3 +508,12 @@ tail realtime only when it is non-zero, matching Rust.
 - Artifacts: the spec already states the seed contract this restores. Specs,
   docs, skills and `AGENTS.md` need no change, and the status ledger is
   unchanged because the SOW stays completed.
+
+### Integration With PR #30 - 2026-12-03
+
+PR #30 (SOW-0181) moved the Go tail clock into `setTailClock` and the Rust
+startup monotonic floor into `tail_boot_clock`. The stack merge keeps this
+SOW's rule inside `setTailClock`: a zero tail realtime (no tail entry) never
+replaces the fresh realtime seed. Rust `initial_log_clock` keeps the seed
+fallback. `TestFreshSeedSurvivesEmptyEagerFile` and
+`empty_eager_file_keeps_fresh_seed` pass on the merged code.
