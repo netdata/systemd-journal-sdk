@@ -30,6 +30,12 @@ It handles:
 
 Directory writers store files below `<directory>/<machine-id>/`. They are
 single-writer objects; callers must serialize method calls on one instance.
+Both languages accept a relative directory and refuse an empty one. Rust
+resolves a relative directory once, when the writer is created, by lexical
+join with the working directory (no symlink resolution), and its path
+accessors return absolute paths. An absolute directory is used exactly as
+given in both languages. Go keeps the path as given, so it follows later
+changes of the process working directory.
 
 By default, directory writers sync each archived journal file on the caller path
 during rotation, explicit close, and stale-active startup archive. Rust exposes
@@ -109,7 +115,12 @@ A mutating append, sync or archive failure poisons the writer. Further mutation
 is rejected. Close/drop releases resources without rewriting metadata, applying
 retention or deleting an uncertain file, including a failed first append whose
 cached entry count is zero. Pre-mutation input validation errors remain reusable.
-Go exposes `ErrWriterFailed` and preserves the original cause.
+Go exposes `ErrWriterFailed` and preserves the original cause. In Rust the
+failing call returns its own error; keep it, because later mutation attempts
+return only `JournalError::WriterPoisoned`. The low-level `JournalWriter`
+returns that variant directly, and `Log` wraps it as
+`WriterError::Journal(JournalError::WriterPoisoned)`. `JournalWriter::is_poisoned()`
+and `Log::is_poisoned()` report the state without attempting a mutation.
 
 Append-open validates supported format metadata; it does not certify the full
 native index graph. Before a `Writer` or `Log` can reuse uncertain files, exclude
@@ -205,7 +216,10 @@ Default behavior:
 - the active/current file counts toward file and byte envelopes;
 - the active/current file is never selected for deletion to satisfy retention;
 - retention is enforced when an active file is opened or created, and can also
-  be enforced explicitly.
+  be enforced explicitly;
+- disposed `.journal~` files count toward the limits; file-count and byte
+  limits delete them before archived history, as journald does, while an age
+  limit deletes any file older than the cutoff.
 
 Use explicit size and duration limits for production backends. The SDK derives
 systemd-like file-size defaults from retention envelopes when supported by the
