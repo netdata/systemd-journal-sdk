@@ -162,25 +162,38 @@ fn absolute_directory(path: &str) -> Result<String> {
 }
 
 /// Whether the recursive scan and notify watch of `outer` reach `inner`.
-/// Neither follows a nested symlink, and a `..` component leaves the tree, so
-/// a lexical prefix alone is not enough: every component below `outer` must be
-/// a plain name naming a real directory.
-fn covers(outer: &str, inner: &Path) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Coverage {
+    Covered,
+    /// Proven unreachable: outside `outer`, through `..`, or behind a
+    /// symlink or non-directory.
+    NotCovered,
+    /// A component could not be inspected, usually because it was removed.
+    /// Callers treat this as covered, the lexical answer, so a vanished
+    /// directory neither needs its own notify watch nor drops files.
+    Unknown,
+}
+
+/// Neither the scan nor the notify watch follows a nested symlink, and a `..`
+/// component leaves the tree, so a lexical prefix alone is not enough: every
+/// component below `outer` must be a plain name naming a real directory.
+fn covers(outer: &str, inner: &Path) -> Coverage {
     let Ok(rest) = inner.strip_prefix(outer) else {
-        return false;
+        return Coverage::NotCovered;
     };
     let mut current = PathBuf::from(outer);
     for component in rest.components() {
         let Component::Normal(name) = component else {
-            return false;
+            return Coverage::NotCovered;
         };
         current.push(name);
         match std::fs::symlink_metadata(&current) {
             Ok(metadata) if metadata.is_dir() => {}
-            _ => return false,
+            Ok(_) => return Coverage::NotCovered,
+            Err(_) => return Coverage::Unknown,
         }
     }
-    true
+    Coverage::Covered
 }
 
 /// Whether a watched directory reaches the journal file at `path`.
@@ -188,7 +201,7 @@ fn reached<'a>(mut watched: impl Iterator<Item = &'a String>, path: &Path) -> bo
     let Some(parent) = path.parent() else {
         return false;
     };
-    watched.any(|dir| covers(dir, parent))
+    watched.any(|dir| covers(dir, parent) != Coverage::NotCovered)
 }
 
 /// Watched directories that need a notify watch: those not covered by
@@ -197,9 +210,9 @@ fn outermost(watched: &HashSet<String>) -> HashSet<String> {
     watched
         .iter()
         .filter(|dir| {
-            !watched
-                .iter()
-                .any(|other| other != *dir && covers(other, Path::new(dir.as_str())))
+            !watched.iter().any(|other| {
+                other != *dir && covers(other, Path::new(dir.as_str())) != Coverage::NotCovered
+            })
         })
         .cloned()
         .collect()
@@ -326,7 +339,7 @@ impl RegistryInner {
             .filter(|other| {
                 other.as_str() != dir
                     && Path::new(other.as_str()).starts_with(dir)
-                    && !covers(dir, Path::new(other.as_str()))
+                    && covers(dir, Path::new(other.as_str())) == Coverage::NotCovered
             })
             .collect();
         self.repository.retain_files(|file| {
