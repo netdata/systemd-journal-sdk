@@ -699,10 +699,6 @@ func (l *Log) Append(fields []Field, opts EntryOptions) error {
 	if err != nil {
 		return err
 	}
-	// Refuse before rotation can create or archive files.
-	if err := validateEntryTimestamps(opts); err != nil {
-		return err
-	}
 	if err := l.enforceRetentionOnOpen(); err != nil {
 		return err
 	}
@@ -749,10 +745,6 @@ func (l *Log) AppendRaw(payloads [][]byte, opts EntryOptions) error {
 	payloads = preparedPayloads
 	opts, err = l.entryOptionsForAppend(opts)
 	if err != nil {
-		return err
-	}
-	// Refuse before rotation can create or archive files.
-	if err := validateEntryTimestamps(opts); err != nil {
 		return err
 	}
 	if err := l.enforceRetentionOnOpen(); err != nil {
@@ -1092,7 +1084,8 @@ func (l *Log) entryOptionsForAppend(opts EntryOptions) (EntryOptions, error) {
 		opts.MonotonicUsec = floor + 1
 		opts.MonotonicUsecSet = true
 	}
-	return opts, nil
+	// Refuse before rotation can create or archive files.
+	return opts, validateEntryTimestamps(opts)
 }
 
 func durationUsec(d time.Duration) uint64 {

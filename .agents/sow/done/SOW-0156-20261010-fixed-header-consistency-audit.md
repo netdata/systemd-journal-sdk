@@ -725,3 +725,31 @@ ceiling the writers already enforce for regular files. Go
   archived files, as systemd does, so the helper now uses
   `open_for_archive`, which is enough for a header rewrite.
   `failed_open_releases_writer` passes; the product code is unchanged.
+
+### Integration With PR #30 - 2026-12-03
+
+PR #30 (SOW-0181, per-boot monotonic floors in directory writers) merged to
+master while this SOW's PR was open, and changed the same writer clock code.
+The stack merge keeps both contracts:
+
+- Tail clocks: Go `setTailClock` and Rust `tail_boot_clock` (from #30) carry
+  the tail boot and monotonic value. The tail realtime still passes
+  `inheritedRealtime` / `tail_realtime`, so an out-of-range realtime written by
+  an earlier release is not a floor. `replaceActiveFile` no longer adopts the
+  tail boot as the configured boot (#30's decision); it records the tail
+  clock and keeps the root-retention branch.
+- Monotonic floors: an out-of-range monotonic value is not a floor, wherever
+  it comes from (tail, active-file `_BOOT_ID` index or archive). Go applies
+  this in `entryOptionsForAppend`, Rust in `clamp_boot_monotonic`, so both
+  languages write the same value for the same input.
+- Pre-write refusal: timestamps are validated after the per-boot clamp, on
+  the value actually written, and before rotation can create files. Go
+  validates inside `entryOptionsForAppend` (one owner for `Append` and
+  `AppendRaw`); Rust `check_entry_timestamps(realtime, monotonic)` runs after
+  `clamp_boot_monotonic`.
+- Rotate-once retry and clock restore: kept. Rust `clock_state` now captures
+  the realtime clock and `last_boot_clock`; `last_boot_clock` is updated only
+  after a successful write.
+- Validation at the stack top: Go `go test ./...` and `CGO_ENABLED=0 go vet`
+  pass; Rust workspace 768 passed, 0 failed; reader hardening, directory,
+  mixed-directory and journalctl query matrices pass with the v262 oracle.
