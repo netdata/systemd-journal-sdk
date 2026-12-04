@@ -308,8 +308,17 @@ fn list_boots_survives_huge_header_entry_count() {
     bytes[152..160].copy_from_slice(&(1u64 << 61).to_le_bytes()); // n_entries
     std::fs::write(&path, &bytes).unwrap();
 
-    let outcome = std::panic::catch_unwind(|| {
-        FileReader::open(&path).map(|reader| reader.list_boots().map(|boots| boots.len()))
-    });
-    assert!(outcome.is_ok(), "list_boots panicked");
+    let boots = std::panic::catch_unwind(|| {
+        FileReader::open(&path)
+            .expect("open")
+            .list_boots()
+            .expect("list boots")
+    })
+    .expect("list_boots panicked");
+    // The readable entries before the broken count are recovered.
+    let got: Vec<_> = boots
+        .iter()
+        .map(|b| (b.first_entry, b.last_entry))
+        .collect();
+    assert_eq!(got, [(100, 110)], "{boots:?}");
 }

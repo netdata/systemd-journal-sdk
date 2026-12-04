@@ -981,25 +981,34 @@ Accepted reader API layers:
   row immediately; no eligible row succeeds with no current entry. Exactness
   remains a separate cursor test. IDs normalize to 32 hexadecimal digits.
   This extension adds no persistent reader fields or changes to Netdata paths.
-- Live position contract (SOW-0045), Go and Rust file, directory and facade
-  readers, with or without matches: next/previous match stock libsystemd after
-  live appends. Head and an explicit tail are locations without a current
+- Live position contract (SOW-0045, SOW-0184), Go and Rust file, directory
+  and facade readers: next/previous match stock libsystemd after live
+  appends, with or without matches (Go `Step`/`StepBack` apply matches,
+  `Next`/`Previous` do not). Head and an explicit tail are locations without a current
   entry: previous at the head and next at the tail return nothing, previous at
   the tail returns the newest entry. A failed move keeps the last returned
   entry as the location, so a later move continues from it into appended rows,
-  and file and directory getters keep returning that entry. Directory readers
-  report no current entry after a seek until the next successful move. Failed
+  and file and directory getters keep returning that entry. After a head,
+  tail, realtime or past-end cursor seek, directory readers report no current
+  entry until the next successful move; a cursor seek that finds a row makes
+  it current. Failed
   realtime-seek moves keep the seek location; unfiltered realtime search
   returns ENTRY read errors, including through the Go explorer's backward
   realtime anchor. A cursor seek (plain or directional, forward) that finds no
   entry at or after the cursor leaves a seek location after the last entry,
   not an explicit tail: there is no current entry, failed next moves keep it,
   later appends are returned, and previous returns the newest entry visible at
-  the seek. After a sequential directory read reaches EOF, the next forward
-  move polls every file again, so appends to any file are returned; the last
-  returned entry stays current until then. Live tail/EOF checks run the full refresh only
-  when the header changed: Go compares the entry count and the tail
-  entry-array fields, Rust compares the mapped entry count. Rust and Go mmap
+  the seek. libsystemd resolves that previous relative to the cursor's seqnum,
+  so the two differ only when rows with a lower seqnum are appended later. A
+  match added after the seek keeps the seek location. Previous after a
+  realtime seek resolves against the current population, so it returns rows
+  appended after the seek. After a sequential directory read reaches EOF,
+  later forward moves merge all files from each file's own end, as libsystemd
+  always does, so appends to any files return in time order; the last
+  returned entry stays current until then. Live tail/EOF checks, filtered and
+  unfiltered, run the full refresh only when the header changed: Go compares
+  the entry count and the tail entry-array fields, Rust compares the mapped
+  entry count. Rust and Go mmap
   readers read the header from a mapping without a system call, Go ReadAt
   readers with one header `pread`. Directional cursor seeks run the same check
   first, so they also see appended rows.

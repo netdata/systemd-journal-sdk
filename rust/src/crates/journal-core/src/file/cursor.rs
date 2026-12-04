@@ -84,7 +84,7 @@ impl JournalCursor {
         let past_end = std::mem::take(&mut self.past_end);
         let refilter = std::mem::take(&mut self.past_end_refilter);
         if past_end && direction == Direction::Backward {
-            if refilter {
+            if refilter || self.filter_expr.is_some() {
                 return self.step_back_refiltered(journal_file);
             }
             return Ok(true);
@@ -101,9 +101,10 @@ impl JournalCursor {
         result
     }
 
-    /// Backward from a past-end location whose filter changed after parking:
-    /// the result is the last entry at or before the parked one that matches
-    /// the current filter. Rare, so it probes with two ordinary steps.
+    /// Backward from a past-end location under a filter: the parked entry is
+    /// the last entry in the file, so the result is the last entry at or
+    /// before it that matches the current filter. A failure keeps the
+    /// past-end location. Rare, so it probes with two ordinary steps.
     #[cold]
     #[inline(never)]
     fn step_back_refiltered<M: MemoryMap>(
@@ -111,6 +112,20 @@ impl JournalCursor {
         journal_file: &JournalFile<M>,
     ) -> Result<bool> {
         let parked = self.location;
+        let result = self.step_back_refiltered_inner(journal_file, parked);
+        if result.is_err() {
+            self.set_location(parked);
+            self.past_end = true;
+            self.past_end_refilter = true;
+        }
+        result
+    }
+
+    fn step_back_refiltered_inner<M: MemoryMap>(
+        &mut self,
+        journal_file: &JournalFile<M>,
+        parked: Location,
+    ) -> Result<bool> {
         let before = if self.step_inner(journal_file, Direction::Backward)? {
             Some(self.location)
         } else {
@@ -138,9 +153,17 @@ impl JournalCursor {
 
     /// Leaves a seek location after the last visible entry, with no current
     /// entry. An empty population leaves the head, which behaves the same.
+    /// The location rests on the last entry regardless of the filter, so a
+    /// filter installed later still sees every entry before it.
     pub fn park_past_end<M: MemoryMap>(&mut self, journal_file: &JournalFile<M>) -> Result<()> {
+        let mut filter = self.filter_expr.take();
         self.set_location(Location::Tail);
-        if self.step(journal_file, Direction::Backward)? {
+        let parked = self.step(journal_file, Direction::Backward);
+        if let Some(filter) = &mut filter {
+            filter.invalidate_position();
+        }
+        self.filter_expr = filter;
+        if parked? {
             self.past_end = true;
         } else {
             self.set_location(Location::Head);

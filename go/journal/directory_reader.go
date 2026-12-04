@@ -30,9 +30,6 @@ type DirectoryReader struct {
 	keyPosition  directoryReaderPosition
 	direction    Direction
 	hasDirection bool
-	// pollFromFirst records a sequential forward EOF: the next forward step
-	// polls every file again, because files before the parked one may grow.
-	pollFromFirst bool
 	// pastEnd records a forward cursor seek that found no entry: reversing
 	// continues from each file's own seek location instead of the tail, so
 	// entries appended after the seek are not returned by previous.
@@ -869,10 +866,8 @@ func (dr *DirectoryReader) stepMergedInner(direction Direction, applyFilter bool
 		dr.boundary == boundaryTail && direction == DirectionForward {
 		return false, nil
 	}
-	pollFromFirst := dr.pollFromFirst
-	dr.pollFromFirst = false
 	if dr.canStepSequential(direction, applyFilter) {
-		return dr.stepSequential(direction, applyFilter, pollFromFirst)
+		return dr.stepSequential(direction, applyFilter)
 	}
 	dr.merging = true
 retry:
@@ -942,7 +937,7 @@ func (dr *DirectoryReader) canStepSequential(direction Direction, applyFilter bo
 	return true
 }
 
-func (dr *DirectoryReader) stepSequential(direction Direction, applyFilter, pollFromFirst bool) (bool, error) {
+func (dr *DirectoryReader) stepSequential(direction Direction, applyFilter bool) (bool, error) {
 	if len(dr.files) == 0 {
 		dr.clearDirectoryPosition()
 		return false, nil
@@ -951,10 +946,6 @@ func (dr *DirectoryReader) stepSequential(direction Direction, applyFilter, poll
 		if err := dr.resetSequentialDirection(direction); err != nil {
 			return false, err
 		}
-	} else if pollFromFirst && direction == DirectionForward {
-		// Each file reader stays at its own end, so polling from the first
-		// file returns only appends.
-		dr.index = 0
 	}
 	if direction == DirectionForward {
 		return dr.stepSequentialForward(applyFilter)
@@ -1020,7 +1011,10 @@ func (dr *DirectoryReader) stepSequentialForward(applyFilter bool) (bool, error)
 		dr.index++
 	}
 	dr.finishSequentialEnd()
-	dr.pollFromFirst = true
+	// Appends after end-of-data can land in any file, so later forward steps
+	// merge all files from each file's own end, as libsystemd always does.
+	dr.merging = true
+	dr.resetCandidates()
 	return false, nil
 }
 
@@ -1325,7 +1319,8 @@ func (dr *DirectoryReader) invalidateFilterCandidates() {
 		dr.realtimeSeek = &usec
 	}
 	// Revalidate changed matches from the committed key, not prefetched rows.
-	dr.merging = dr.currentKey != nil
+	// A past-end seek has no key; merging keeps each file's own seek location.
+	dr.merging = dr.currentKey != nil || dr.pastEnd
 	dr.hasDirection = false
 	dr.realtimeSeekBound = nil
 	dr.resetCandidates()

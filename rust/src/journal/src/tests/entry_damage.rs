@@ -256,3 +256,58 @@ fn corrupt_compressed_data(path: &Path, lz4: bool) {
     }
     panic!("no compressed DATA object");
 }
+
+/// An ENTRY_ARRAY link that starts inside the current array makes two arrays
+/// share storage; the walk rejects it instead of collecting the shared bytes
+/// as entry offsets (systemd requires every link to move forward).
+#[test]
+fn entry_array_link_inside_current_array_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = journal_path(dir.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    {
+        let repo_file = RepoFile::from_path(&path).expect("journal path");
+        let mut file = JournalFile::<MmapMut>::create(
+            &repo_file,
+            JournalFileOptions::new(test_uuid(1), test_uuid(2), test_uuid(3)),
+        )
+        .expect("create journal");
+        let mut writer = JournalWriter::new(&mut file, 1, test_uuid(4)).expect("writer");
+        for i in 0..6u64 {
+            let message = format!("MESSAGE={i}");
+            writer
+                .add_entry(
+                    &mut file,
+                    &[message.as_bytes()],
+                    1_700_000_000_000_000 + i,
+                    i + 1,
+                )
+                .expect("write entry");
+        }
+        file.sync().expect("sync");
+    }
+    let mut bytes = std::fs::read(&path).unwrap();
+    let u64_at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    let head = usize::try_from(u64_at(&bytes, 176)).unwrap(); // entry_array_offset
+    let capacity = (u64_at(&bytes, head + 8) - 24) / 8;
+    assert!(capacity >= 4, "head array capacity {capacity}");
+    // A fake one-item ENTRY_ARRAY over the head array's last two items.
+    let fake = head + 24 + 8 * (usize::try_from(capacity).unwrap() - 2);
+    bytes[head + 16..head + 24].copy_from_slice(&u64::try_from(fake).unwrap().to_le_bytes());
+    bytes[fake..fake + 8].copy_from_slice(&[6, 0, 0, 0, 0, 0, 0, 0]);
+    bytes[fake + 8..fake + 16].copy_from_slice(&32u64.to_le_bytes());
+    // The header count ends the walk inside the fake array.
+    bytes[152..160].copy_from_slice(&(capacity + 1).to_le_bytes()); // n_entries
+    bytes[16] = 1; // state = ONLINE
+    std::fs::write(&path, bytes).unwrap();
+
+    let repo_file = RepoFile::from_path(&path).expect("journal path");
+    let file = JournalFile::<Mmap>::open(&repo_file, 4096).expect("open");
+    let mut offsets = Vec::new();
+    let result = file.entry_offsets(&mut offsets);
+    assert!(
+        result.is_err(),
+        "collected {} offsets: {offsets:?}",
+        offsets.len()
+    );
+}

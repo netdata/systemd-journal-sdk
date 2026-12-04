@@ -758,7 +758,10 @@ impl<M: MemoryMap> JournalFile<M> {
         let header = self.journal_header_ref();
 
         header.entry_array_offset.and_then(|head_offset| {
-            std::num::NonZeroUsize::new(self.reader_entry_count() as usize)
+            // Saturate instead of truncating on 32-bit targets: a damaged
+            // count then ends the walk with an error, as on 64-bit.
+            let count = usize::try_from(self.reader_entry_count()).unwrap_or(usize::MAX);
+            std::num::NonZeroUsize::new(count)
                 .map(|total_items| offset_array::List::new(head_offset, total_items))
         })
     }
