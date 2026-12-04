@@ -1,6 +1,6 @@
 # SOW Status
 
-Last updated: 2026-11-08
+Last updated: 2026-12-04
 
 ## Backlog Order
 
@@ -86,11 +86,20 @@ None.
 - SOW-0175 - Split The journalctl Rewrites By Responsibility: tracked
   2026-11-07 (SOW-0097 decision 7); after SOW-0097.
 - SOW-0183 - Rust Derived Rotation Size Single Owner: tracked 2026-12-02 from
-  the SOW-0156 regression; after the stacked PRs merge.
+  the SOW-0156 regression; after the stacked PRs merge. Needs a user decision
+  on the core API shape at activation.
 - SOW-0182 - Rust Last Visible Entry Without Collecting All Offsets: tracked
   2026-12-02 from the SOW-0176 regression; after the stacked PRs merge.
+  Blocked on the Go counterpart analysis at activation.
 
 ## Recently Closed Or Completed
+
+- SOW-0184 - Review Follow-Ups After The Stack Merge: completed 2026-12-04.
+  Every follow-up from the PR #14-#30 reviews is implemented or recorded:
+  reader past-end, live-seek and end-of-data fixes, bounded ENTRY_ARRAY
+  walks, chain clocks from the newest file with entries, registry symlink
+  and vanished-directory handling, the log-writer test race. Regression
+  notes are in SOW-0045, 0123, 0156, 0174, 0176 and 0178.
 
 - SOW-0174 - Rust Registry Unwatch Leaves Files When The Directory Key
   Differs: completed 2026-11-06. Unwatch forgets exactly the files no
@@ -168,14 +177,15 @@ None.
 - SOW-0045 - Go Reader Alignment Optimization: 2026-12-01 regression
   (PR #14 review) repaired 2026-12-02: cursor seeks past the end follow later
   appends in Go and Rust, the Go explorer reports backward realtime seek
-  errors, and sequential directory reads poll earlier files after EOF.
+  errors, and sequential directory reads merge all files after EOF
+  (SOW-0184).
   Earlier: regression repair completed
   2026-11-01. Go and Rust file, directory and facade readers follow the
   libsystemd position table, observe live appends exactly once (including under
   installed filters), keep the last entry after a failed move and return
   realtime-search errors. Go mmap live checks read a dedicated header mapping
   with no system call. The contract matrices, interoperability matrices and the
-  v262 journalctl query matrix (3,586/3,586) pass.
+  v262 journalctl query matrix (3,587/3,587) pass.
 
 - SOW-0048 - Netdata OTEL Writer SDK Integration: closed 2026-10-31 as obsolete;
   Netdata's OTel backend no longer writes journal files.

@@ -417,6 +417,9 @@ SOW-0177 tracks the validated-range summary.
 
 - 2026-12-02: a damaged header entry count made Rust boot listing panic
   (PR #27 review); fixed. See `## Regression - 2026-12-02`.
+- 2026-12-04: damaged-boots tests passed when open failed, a 32-bit
+  truncating cast, and overlapping ENTRY_ARRAY nodes (PR #27 follow-ups);
+  fixed in SOW-0184. See `## Regression - 2026-12-04`.
 
 ## Regression - 2026-12-02
 
@@ -456,3 +459,36 @@ count. `Vec::reserve` keeps amortized growth. This covers every caller
   unchanged because the SOW stays completed.
 - Follow-up: `reader_last_visible_entry` collects every entry offset to read
   the last one for Online files; tracked by pending SOW-0182.
+
+## Regression - 2026-12-04
+
+### What Broke
+
+The last PR #27 review found: the damaged-boots tests in both languages
+returned early when open failed, so they asserted nothing in that case;
+`journal-core` `file.rs` cast the header entry count with `as usize`, which
+truncates on 32-bit targets; and an ENTRY_ARRAY whose next link starts inside
+the current array was collected repeatedly, so a crafted file could produce
+more offsets than it can hold.
+
+### Why Validation Missed It
+
+The damaged-count fixture never failed open in practice, and no fixture
+linked an array into itself.
+
+### Fix
+
+Implemented in SOW-0184 (decision 1C): the boots tests pin the recovered
+listing (one boot, first entry 100, last entry 110) in both languages; the
+count uses `usize::try_from` with saturation; Go and Rust reject a link
+inside the current array and cap collected items by file size / 16, as
+systemd rejects non-increasing links (`systemd/systemd @ v260.1`
+`src/libsystemd/sd-journal/journal-file.c:1061`) and bounds entry counts by
+the file size (`journal-file.c:667`, `:671`).
+
+### Validation
+
+Rust `entry_array_link_inside_current_array_is_rejected` fails without the
+fix (it collected offsets past the real array); the Go twin passes before
+and after, because Go already validated each item, and stays as a parity
+guard. Full suites pass.

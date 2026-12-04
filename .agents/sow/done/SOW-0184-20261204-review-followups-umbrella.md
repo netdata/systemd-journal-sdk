@@ -2,9 +2,9 @@
 
 ## Status
 
-Status: in-progress
+Status: completed
 
-Sub-state: decisions recorded 2026-12-04; implementation in progress.
+Sub-state: implemented and validated 2026-12-04; ships as one pull request.
 
 ## Requirements
 
@@ -268,15 +268,191 @@ Failure handling:
 ### 2026-12-04
 
 - SOW created; decisions recorded.
+- Chunk 1 (66e79bc), T1 and W4: the empty-file log test takes
+  `ARCHIVE_SYNC_TEST_LOCK`; the Rust crash-recovery test is split into
+  helpers and simulates the crash in-process (`sync` plus
+  `std::mem::forget`), with no `current_exe` re-execution (decision 3A).
+- Chunk 2 (30ff7e8), readers A-J, X6, X7, X8 (decisions 1C, 2A, 6A):
+  - A/B: `invalidateFilterCandidates` / `invalidate_filter_candidates` keep
+    merging when parked past the end.
+  - C/D: Rust `park_past_end` parks on the last entry regardless of the
+    filter; `step()` refilters backward whenever a filter exists; a failed
+    refiltered step restores the parked position.
+  - G: Go refreshes live entries before a backward step after a realtime
+    seek, in both the unfiltered and filtered paths.
+  - F: sequential directory reads switch to merging after a forward
+    end-of-data (`pollFromFirst` / `poll_from_first` removed).
+  - H3: Go end-of-data steps check `liveEntriesChanged` before
+    re-walking.
+  - X8: Go (`array_chain.go` helpers, used by the reader, explorer and
+    posting walks) and Rust (`Node::next`, `collect_limit`) reject a link
+    inside the current array and cap items by file size / 16.
+  - X6: legacy `jf` lz4 size bound; X7: boots tests pin the recovered
+    listing, `usize::try_from` for the entry count.
+  - I/J and E: tests strengthened; H: `product-scope.md` position contract.
+- Chunk 3 (a4c89fe), W1-W3: chain clocks from the newest file with entries
+  in both languages; fresh-seed tests assert the empty file; docs, spec and
+  SOW-0165 plan wording.
+- Chunk 4 (e1ff985), R1-R6 (decisions 4B, 5B): registry coverage, vanished
+  directories, rebuild on removal, Netdata-style symlink scan; spec bullet;
+  SOW-0174 regression sections restructured.
+- Chunk 5 (b90da40): the duplication gate flagged chunk 3, which grew a
+  pre-existing duplicated `TailState` construction in `chain.rs`;
+  `tail_state_of` now owns it, and the baseline records only reductions.
+- Deviation found during chunk 4 and fixed before commit: the first vanish
+  check dropped a `..` watch whose intermediate directory was briefly
+  missing, although its target and notify watch were intact
+  (`dotdot_watch_survives_transient_missing_component` caught it). A `..`
+  path is now dropped only on its own removal event. This refines decision
+  4B without changing it.
+- Chunk 6 (00a39d4): self-review found that a vanished directory holding
+  its own notify watch left notify's entry behind; it is now released.
+  `vanished_armed_directory_can_be_watched_again` passes with and without
+  this change (notify re-arms either way), so it is a guard, not a
+  fail-before test.
+- Chunk 7: regression notes in SOW-0045, 0123, 0156, 0174, 0176, 0178;
+  SOW-0182/0183 template repairs (SOW-0182 facts also cover files without a
+  tail hint, its gate is blocked on the Go analysis rather than a
+  non-existent decision; SOW-0183 records the open API-shape decision);
+  `SOW-status.md`.
 
 ## Validation
 
-Pending.
+Acceptance criteria evidence:
+
+- Every inventory item is implemented with a test, or recorded without one
+  where no test can show it (D, W3, R6, X11; see Follow-up mapping).
+- Fail-before evidence (each fails with its fix reverted, passes with it):
+  A/B (Go directory and facade, Rust directory), C (Rust `FileReader`
+  previous returned none), E (refresh failure: got 3, want 2), G (file,
+  directory and facade), 6A (3 refreshes, want 0), 2A (got seqnum 7, want 6,
+  both languages), X8 Rust (collected offsets beyond the real array), W2 (Go
+  on a seqnum tie and a newer empty file, Rust on the newer empty file),
+  R1-R5 (seven registry tests). The Go X8 test and the registry re-watch
+  test are parity and regression guards that pass either way.
+- D, the Rust refiltered-step error restore, has no fault-injection seam;
+  it is covered by review.
+- Go and Rust behave the same for every shared item; the registry is
+  Rust-only (Go has no registry).
+
+Tests or equivalent validation:
+
+- Go: `CGO_ENABLED=0 go test ./...` and `CGO_ENABLED=1 go test ./...` pass.
+- Rust: `cargo test --workspace` passes; the log-writer lib tests pass three
+  runs at `--test-threads=4`; the registry suite passes repeated runs.
+- Clippy: no warning on any changed line (40 pre-existing warnings in the
+  touched crates).
+- `tests/duplication/check_duplication.py`: OK; the baseline records only
+  reductions (eight pairs shrank).
+- `tests/docs/check_wiki_docs.py`: 16 pages validated.
+
+Real-use evidence:
+
+- Interoperability with the pinned v262 oracle
+  (`.local/sow0045-oracle/systemd-v262-build/journalctl`, `systemd 262`):
+  reader hardening PASS (552 observations), directory matrix PASS, mixed
+  directory 42/42, journalctl query matrix 3,590/3,590.
+
+Reviewer findings:
+
+- Whole-SOW self-review. Findings and dispositions:
+  1. The first vanish check dropped a `..` watch whose intermediate
+     directory was briefly missing: fixed before commit (see Execution Log).
+  2. The duplication gate flagged a grown duplicated block in `chain.rs`:
+     fixed by one owner, `tail_state_of`.
+  3. A vanished armed directory left notify's entry behind: fixed.
+  4. A symlinked directory reachable by two paths under one watch is
+     scanned once, under whichever path the walk meets first, as the Netdata
+     plugin does; accepted as the decided behavior (5B).
+  5. Every notify watch removal now rebuilds the watcher and rescans the
+     remaining watched directories, so unwatch costs a rescan; accepted,
+     because watch changes are rare and correctness needs it.
+  6. A subdirectory the scan cannot read is now skipped instead of failing
+     the whole watch, as the Netdata plugin skips it; documented in
+     `scan_journal_files`.
+- External reviewers were not used.
+
+Same-failure scan:
+
+- X8: every ENTRY_ARRAY walk (Go reader, explorer, filter postings; Rust
+  offset-array list and cursor) applies the overlap and cap checks.
+- W2: both chain scans in each language (`scanChainState`; Rust
+  `tail_state`, `online_chain_file`) read the state through one helper.
+- Registry: every coverage decision goes through `covers`/`reached`.
+- Readers: past-end handling in the file, directory and facade readers of
+  both languages is covered by the position contract tests.
+
+Sensitive data gate:
+
+- Synthetic fixtures and identities only; the branch diff contains no
+  credentials, personal data or endpoints.
+
+Artifact maintenance gate:
+
+- AGENTS.md: no workflow change.
+- Runtime project skills: no new lesson about how to work here; the
+  journal compatibility skill already requires the matrices run.
+- Specs: `product-scope.md` (live position contract, chain clock source,
+  registry watch behavior).
+- End-user/operator docs: `docs/Options-Reference.md`, `docs/Go-API.md`,
+  `docs/Rust-API.md` (chain tail wording).
+- End-user/operator skills: none exist.
+- SOW lifecycle: completed and moved to `done/` in the same commit as the
+  last artifacts; regression notes in the owning done SOWs (decision 7A).
+- SOW-status.md: updated (date, SOW-0045 entry, SOW-0182/0183, this SOW).
+
+Specs update:
+
+- `product-scope.md`, as above.
+
+Project skills update:
+
+- None needed; see Artifact maintenance gate.
+
+End-user/operator docs update:
+
+- As above.
+
+End-user/operator skills update:
+
+- None exist.
+
+Lessons:
+
+- See Lessons Extracted.
+
+Follow-up mapping:
+
+- A-J, X6-X8, T1, W1-W4, R1-R5: implemented.
+- R6, X11, W3: implemented as artifact repairs.
+- X1-X5, X9, X10: already fixed in the stack; the review threads are
+  answered and resolved with the commits.
+- SOW-0182, SOW-0183, SOW-0165: remain pending, repaired in place.
 
 ## Outcome
 
-Pending.
+Every follow-up from the stack's reviews is implemented or recorded. Readers
+keep a past-end location through match changes and see live appends after
+realtime seeks and end-of-data in time order; ENTRY_ARRAY walks are bounded;
+chain startup takes clocks from the newest file with entries; the registry
+follows symlinks like the Netdata plugin and survives vanished directories;
+the log-writer test race behind the failing coverage job is gone.
 
 ## Lessons Extracted
 
-Pending.
+- A "treat unknown as covered" shortcut hid two different states (missing
+  and uninspectable) with opposite correct answers; the registry now names
+  each state, and tests cover both.
+- Existence checks on lexical `..` paths depend on directories outside the
+  watched tree; use the watch's own removal event for them.
+- Run the duplication gate before each commit, not only at PR time: a field
+  added to a copied block grows the copy.
+
+## Followup
+
+- None. Pending SOWs touched here (SOW-0165, SOW-0182, SOW-0183) keep their
+  own scope.
+
+## Regression Log
+
+- None.

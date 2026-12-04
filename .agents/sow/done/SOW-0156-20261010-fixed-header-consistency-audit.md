@@ -675,6 +675,8 @@ Derive checks from format invariants, including relationships between fields.
 - 2026-12-02: regular writers with a max file size of about 144 GiB or more
   could no longer create files (PR #18 review); fixed. See
   `## Regression - 2026-12-02`.
+- 2026-12-04: a log-writer unit test raced the archive-sync tests (Rust
+  coverage CI); fixed in SOW-0184. See `## Regression - 2026-12-04`.
 
 ## Regression - 2026-12-02
 
@@ -753,3 +755,25 @@ The stack merge keeps both contracts:
 - Validation at the stack top: Go `go test ./...` and `CGO_ENABLED=0 go vet`
   pass; Rust workspace 768 passed, 0 failed; reader hardening, directory,
   mixed-directory and journalctl query matrices pass with the v262 oracle.
+
+## Regression - 2026-12-04
+
+### What Broke
+
+`log_refuses_entry_that_does_not_fit_an_empty_file` drops a `Log`, which
+archives and syncs, without holding `ARCHIVE_SYNC_TEST_LOCK`, so the
+archive-sync tests counting syncs failed intermittently (the Rust coverage CI
+job on master).
+
+### Why Validation Missed It
+
+The default test thread count rarely interleaved them; coverage runs did.
+
+### Fix
+
+Implemented in SOW-0184: the test takes the lock.
+
+### Validation
+
+Reproduced locally with `--test-threads=4` before the fix; the log-writer
+lib tests pass repeatedly at that setting after it.
