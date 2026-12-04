@@ -117,6 +117,26 @@ fn tail_state_from_raw_header(file: &repository::File) -> Option<TailState> {
     })
 }
 
+/// Reads a chain file's tail state from its parsed header, or from the raw
+/// header bytes when the file does not open.
+fn tail_state_of(file: &repository::File) -> Option<TailState> {
+    let window_size = 4096;
+    let Ok(jf) = JournalFile::<Mmap>::open(file, window_size) else {
+        return tail_state_from_raw_header(file);
+    };
+    let header = jf.journal_header_ref();
+    Some(TailState {
+        state: header.state,
+        seqnum_id: Uuid::from_bytes(header.seqnum_id),
+        tail_seqnum: header.tail_entry_seqnum,
+        tail_realtime: header.tail_entry_realtime,
+        tail_boot_id: Uuid::from_bytes(header.tail_entry_boot_id),
+        tail_monotonic: header.tail_entry_monotonic,
+        head_realtime: header.head_entry_realtime,
+        n_entries: header.n_entries,
+    })
+}
+
 /// A disposed chain-named file keeps `<source>@...` in its stem, which the
 /// repository parses as an unknown source. Retention must still bound it.
 fn is_disposed_chain_file(file: &repository::File, source_name: &str) -> bool {
@@ -199,27 +219,8 @@ impl OwnedChain {
                 continue;
             }
 
-            let window_size = 4096;
-            let candidate = match JournalFile::<Mmap>::open(&file, window_size) {
-                Ok(jf) => {
-                    let header = jf.journal_header_ref();
-                    TailState {
-                        state: header.state,
-                        seqnum_id: Uuid::from_bytes(header.seqnum_id),
-                        tail_seqnum: header.tail_entry_seqnum,
-                        tail_realtime: header.tail_entry_realtime,
-                        tail_boot_id: Uuid::from_bytes(header.tail_entry_boot_id),
-                        tail_monotonic: header.tail_entry_monotonic,
-                        head_realtime: header.head_entry_realtime,
-                        n_entries: header.n_entries,
-                    }
-                }
-                Err(_) => {
-                    let Some(raw_state) = tail_state_from_raw_header(&file) else {
-                        continue;
-                    };
-                    raw_state
-                }
+            let Some(candidate) = tail_state_of(&file) else {
+                continue;
             };
             if candidate.state != JournalState::Online as u8 {
                 continue;
@@ -278,27 +279,8 @@ impl OwnedChain {
                 continue;
             }
 
-            let window_size = 4096;
-            let candidate = match JournalFile::<Mmap>::open(&file, window_size) {
-                Ok(jf) => {
-                    let header = jf.journal_header_ref();
-                    TailState {
-                        state: header.state,
-                        seqnum_id: Uuid::from_bytes(header.seqnum_id),
-                        tail_seqnum: header.tail_entry_seqnum,
-                        tail_realtime: header.tail_entry_realtime,
-                        tail_boot_id: Uuid::from_bytes(header.tail_entry_boot_id),
-                        tail_monotonic: header.tail_entry_monotonic,
-                        head_realtime: header.head_entry_realtime,
-                        n_entries: header.n_entries,
-                    }
-                }
-                Err(_) => {
-                    let Some(raw_state) = tail_state_from_raw_header(&file) else {
-                        continue;
-                    };
-                    raw_state
-                }
+            let Some(candidate) = tail_state_of(&file) else {
+                continue;
             };
             if with_entries && candidate.n_entries == 0 {
                 continue;
