@@ -411,10 +411,9 @@ impl RegistryInner {
         Ok(())
     }
 
-    /// Drops watched directories that no longer exist and forgets their
-    /// files that no remaining watched directory reaches. Their notify
-    /// watches are gone with them; the armed set is updated without touching
-    /// notify, which already dropped them.
+    /// Drops watched directories that no longer exist, with their notify
+    /// watches, and forgets their files that no remaining watched directory
+    /// reaches.
     fn forget_vanished(&mut self) {
         let vanished = drop_vanished(&mut self.watched_directories);
         self.forget_dropped(vanished);
@@ -437,7 +436,13 @@ impl RegistryInner {
             return;
         }
         for dir in &vanished {
-            self.armed_directories.remove(dir);
+            // The kernel dropped the watch with the directory; drop notify's
+            // entry too, so watching the path again later arms it afresh.
+            if self.armed_directories.remove(dir) {
+                if let Err(e) = self.monitor.unwatch_directory(dir) {
+                    trace!("notify watch for vanished {} already gone: {}", dir, e);
+                }
+            }
         }
         let watched = &self.watched_directories;
         self.repository.retain_files(|file| {

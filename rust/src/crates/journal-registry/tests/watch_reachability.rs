@@ -277,3 +277,27 @@ fn scan_stops_below_maximum_depth() {
     assert!(paths.contains(&at_limit.unwrap()), "{paths:?}");
     assert!(!paths.contains(&deep.join("system.journal")), "{paths:?}");
 }
+
+/// A separately armed watched directory that vanishes is dropped, and once
+/// recreated it can be watched again and receives new files.
+#[test]
+fn vanished_armed_directory_can_be_watched_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = dir.path().join("c");
+    let other = dir.path().join("other");
+    std::fs::create_dir(&c).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(c.join("system.journal"), b"").unwrap();
+    let (monitor, mut events) = Monitor::new().unwrap();
+    let registry = Registry::new(monitor);
+    registry.watch_directory(c.to_str().unwrap()).unwrap();
+    std::fs::remove_dir_all(&c).unwrap();
+    registry.watch_directory(other.to_str().unwrap()).unwrap();
+    assert!(!registered_paths(&registry).contains(&c.join("system.journal")));
+
+    std::fs::create_dir(&c).unwrap();
+    registry.watch_directory(c.to_str().unwrap()).unwrap();
+    let journal = c.join("user-1000.journal");
+    std::fs::write(&journal, b"").unwrap();
+    assert!(wait_until(&registry, &mut events, |paths| paths.contains(&journal)));
+}
