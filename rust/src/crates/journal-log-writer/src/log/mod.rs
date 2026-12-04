@@ -1257,6 +1257,8 @@ mod tests {
 
     #[test]
     fn log_refuses_entry_that_does_not_fit_an_empty_file() {
+        // Dropping the log archives, which the archive-sync tests count.
+        let _guard = ARCHIVE_SYNC_TEST_LOCK.lock().expect("lock sync test");
         let dir = TempDir::new().unwrap();
         let mut log = Log::new(dir.path(), unrotated_config()).unwrap();
         log.injected_file_full = 2;
