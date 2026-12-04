@@ -37,7 +37,9 @@ impl Monitor {
                     }
                 }
             },
-            notify::Config::default(),
+            // Follow symlinked directories, as the registry scan and the
+            // Netdata plugin do.
+            notify::Config::default().with_follow_symlinks(true),
         )?)
     }
 

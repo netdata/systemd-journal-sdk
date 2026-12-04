@@ -121,6 +121,19 @@ does not claim that a particular version has been published.
   at 4: ordinary serialization and Hash inputs are unchanged, and new raw-path
   keys cannot alias ordinary paths. Per-file metadata adds one optional pointer;
   no per-row storage or index interpretation changes.
+- Rust registry watches (SOW-0174, SOW-0184): directories are keyed by their
+  lexical absolute path and may overlap. The scan and notify follow symlinked
+  directories and journal files as the Netdata plugin does
+  (`netdata/netdata @ c2f7f7a695`
+  `src/collectors/systemd-journal.plugin/systemd-journal-files.c:643-707`):
+  each directory is scanned once by its resolved path, ten levels deep at
+  most; files keep the path they were reached by. A directory reached only
+  through `..` or below that depth keeps its own notify watch. A watched
+  directory that no longer exists is dropped with its files, as systemd frees
+  a deleted journal directory; a `..` path is dropped only when its own
+  removal is reported. Any notify watch removal rebuilds the watcher, because
+  notify drops nested watches by path prefix and inotify shares one watch per
+  inode.
 - Core journal readers and writers are file-format implementations only. They
   must not execute external programs, probe host identity, read host identity
   files or registries, or enforce writer locks by default.
