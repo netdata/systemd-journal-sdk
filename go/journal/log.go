@@ -203,6 +203,14 @@ type LogConfig struct {
 	// caller owns archived-file durability before relying on or deleting
 	// archived files. The journal directory sync after rename still runs.
 	SyncOnArchive *bool
+	// FreshRealtimeSeedUsec is the realtime floor, in microseconds since the
+	// epoch, for a chain with no existing tail. Appends clamp realtime to
+	// stay strictly above it. Nil keeps the default: caller-supplied realtime
+	// starts unclamped and omitted realtime uses the wall clock. An existing
+	// chain tail always wins. Seeds at or above 2^55-1 are rejected, so
+	// seed+1 stays a valid systemd realtime. Use FreshRealtimeSeed to build
+	// the pointer.
+	FreshRealtimeSeedUsec *uint64
 }
 
 // Log writes journal entries to a systemd-compatible journal directory. Log is
@@ -266,6 +274,7 @@ type archivedJournalFile struct {
 	headSeqnum   uint64
 	headRealtime uint64
 	size         uint64
+	disposed     bool
 }
 
 type chainState struct {
@@ -332,7 +341,11 @@ func NewLog(dir string, config LogConfig) (_ *Log, openErr error) {
 
 	if config.RootRetention {
 		l.retention = cloneRetentionPolicy(config.RetentionPolicy)
-		l.rotation = deriveRotationPolicy(l.rootRotation, l.retention, l.options.Compact)
+		l.rotation = deriveRotationPolicy(l.rootRotation, l.retention)
+	}
+	if config.FreshRealtimeSeedUsec != nil {
+		// An existing chain tail overwrites this in openExistingChain.
+		l.lastRealtime = *config.FreshRealtimeSeedUsec
 	}
 	if err := l.openExistingChain(prepared.explicitHeadSeqnum, prepared.explicitSeqnumID); err != nil {
 		return nil, err
@@ -371,7 +384,7 @@ func prepareNewLogConfig(dir string, config LogConfig) (preparedLogConfig, error
 		return preparedLogConfig{}, err
 	}
 	source := normalizedLogSource(config.Source)
-	rotation := deriveRotationPolicy(config.RotationPolicy, config.RetentionPolicy, config.Options.Compact)
+	rotation := deriveRotationPolicy(config.RotationPolicy, config.RetentionPolicy)
 	options := config.Options
 	options.FieldNamePolicy = logWriterFieldNamePolicy(config.Options.FieldNamePolicy)
 	opts, err := normalizeRotatedLogOptions(options, rotation, config.IdentityMode)
@@ -415,6 +428,10 @@ func validateNewLogConfig(dir string, config LogConfig) error {
 	}
 	if err := validateRetentionPolicy(config.RetentionPolicy); err != nil {
 		return err
+	}
+	// systemd accepts realtime in (0, 2^55); seed + 1 must stay in that range.
+	if config.FreshRealtimeSeedUsec != nil && *config.FreshRealtimeSeedUsec >= 1<<55-1 {
+		return fmt.Errorf("%w: fresh realtime seed must be below 2^55 - 1", errInvalidJournal)
 	}
 	return validateStrictLogIdentity(config)
 }
@@ -463,9 +480,23 @@ func (l *Log) applyChainTailState(state chainState, explicitHeadSeqnum, explicit
 
 func (l *Log) setTailClock(bootID UUID, realtime, monotonic uint64, hasEntry bool) {
 	l.lastBootID = bootID
-	l.lastRealtime = realtime
+	// A zero-entry or invalid tail has no realtime; keep the fresh seed, as
+	// Rust does.
+	if realtime := inheritedRealtime(realtime); realtime != 0 {
+		l.lastRealtime = realtime
+	}
+	// Validated where it is used as a floor, as in Rust.
 	l.lastMonotonic = monotonic
 	l.hasTailEntry = hasEntry
+}
+
+// Tails outside systemd's timestamp range, which earlier releases could
+// write, are not clock floors: they would push every new entry out of range.
+func inheritedRealtime(usec uint64) uint64 {
+	if validRealtime(usec) {
+		return usec
+	}
+	return 0
 }
 
 func (l *Log) openStrictChainActive(state chainState) error {
@@ -496,7 +527,7 @@ func (l *Log) openDefaultChainActive(state chainState) error {
 func (l *Log) openActivePath(path string) error {
 	w, err := OpenWithOptions(path, l.options)
 	if err != nil {
-		if l.rootRetention || !replaceableActiveOpenError(err) {
+		if !replaceableActiveOpenError(err) {
 			return err
 		}
 		return l.replaceActiveFile(path)
@@ -533,12 +564,15 @@ func (l *Log) archiveOnlineChainActive(path string) error {
 }
 
 func replaceableActiveOpenError(err error) bool {
-	return errors.Is(err, errUnsupportedJournal)
+	return errors.Is(err, errUnsupportedJournal) || errors.Is(err, errRefusedHeader)
 }
 
 func (l *Log) replaceActiveFile(path string) error {
 	header, err := readJournalHeader(path)
 	if err != nil {
+		if l.rootRetention {
+			return err
+		}
 		return l.disposeActiveFile(path)
 	}
 	currentTail := uint64(0)
@@ -550,8 +584,41 @@ func (l *Log) replaceActiveFile(path string) error {
 		l.options.HeadSeqnum = header.tailEntrySeqnum + 1
 		l.setTailClock(header.tailEntryBootID, header.tailEntryRealtime, header.tailEntryMonotonic, true)
 	}
-
+	if l.rootRetention {
+		return l.archiveUnsupportedRootActive(path)
+	}
 	return l.disposeActiveFile(path)
+}
+
+// archiveUnsupportedRootActive keeps an active file this Log cannot extend as
+// history under its archive name. Root inventory refuses disposed files, and
+// the archive-only open skips the append-target rules, so files earlier
+// releases wrote stay retainable.
+func (l *Log) archiveUnsupportedRootActive(path string) error {
+	w, err := openForArchive(path)
+	if err != nil {
+		return err
+	}
+	if l.active == path {
+		l.active = ""
+	}
+	if w.header.nEntries == 0 {
+		if err := w.Close(); err != nil {
+			return l.recordFailure(err)
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return syncJournalDirectory(path)
+	}
+	target := l.archivePathFor(w.header)
+	if err := requireRootPathAbsent(target); err != nil {
+		return errors.Join(err, w.release())
+	}
+	if err := w.archiveTo(target, l.syncOnArchive); err != nil {
+		return l.recordFailure(errors.Join(err, w.Close()))
+	}
+	return nil
 }
 
 func (l *Log) disposeActiveFile(path string) error {
@@ -581,7 +648,7 @@ func disposedJournalPath(path string, attempt int) string {
 	return fmt.Sprintf(
 		"%s@%016x-%016x.journal~",
 		stem,
-		uint64(time.Now().UnixNano()),
+		uint64(time.Now().UnixMicro()),
 		uint64(os.Getpid())^uint64(attempt),
 	)
 }
@@ -647,7 +714,14 @@ func (l *Log) Append(fields []Field, opts EntryOptions) error {
 		return err
 	}
 	fields = appendLogMetadataFields(fields, opts.BootID, opts.SourceRealtimeUsec)
-	if err := l.writer.Append(fields, opts); err != nil {
+	err = l.writer.Append(fields, opts)
+	if l.activeFileFull(err) {
+		if err := l.rotate(opts); err != nil {
+			return err
+		}
+		err = l.writer.Append(fields, opts)
+	}
+	if err != nil {
 		return l.recordFailure(err)
 	}
 	l.captureAppendState()
@@ -688,7 +762,14 @@ func (l *Log) AppendRaw(payloads [][]byte, opts EntryOptions) error {
 		return err
 	}
 	payloads = appendLogMetadataPayloads(payloads, opts.BootID, opts.SourceRealtimeUsec)
-	if err := l.writer.AppendRaw(payloads, opts); err != nil {
+	err = l.writer.AppendRaw(payloads, opts)
+	if l.activeFileFull(err) {
+		if err := l.rotate(opts); err != nil {
+			return err
+		}
+		err = l.writer.AppendRaw(payloads, opts)
+	}
+	if err != nil {
 		return l.recordFailure(err)
 	}
 	l.captureAppendState()
@@ -928,6 +1009,12 @@ func (l *Log) rotate(entryOpts EntryOptions) error {
 	return l.enforceRetention(l.activePath())
 }
 
+// activeFileFull reports whether the entry should be retried once in a new
+// file. An entry that does not fit an empty file is refused.
+func (l *Log) activeFileFull(err error) bool {
+	return errors.Is(err, ErrJournalFileFull) && l.writer.header.nEntries > 0
+}
+
 func (l *Log) captureAppendState() {
 	l.options.HeadSeqnum = l.writer.nextSeqnum
 	l.entriesInFile = int(l.writer.header.nEntries)
@@ -987,6 +1074,9 @@ func (l *Log) entryOptionsForAppend(opts EntryOptions) (EntryOptions, error) {
 	if err != nil {
 		return opts, err
 	}
+	// Out-of-range values, which earlier releases could write, are no floor:
+	// they would push every new entry out of range.
+	found = found && validMonotonic(floor)
 	if found && opts.MonotonicUsec <= floor {
 		if floor == ^uint64(0) {
 			return opts, ErrMonotonicUsecOverflow
@@ -994,7 +1084,8 @@ func (l *Log) entryOptionsForAppend(opts EntryOptions) (EntryOptions, error) {
 		opts.MonotonicUsec = floor + 1
 		opts.MonotonicUsecSet = true
 	}
-	return opts, nil
+	// Refuse before rotation can create or archive files.
+	return opts, validateEntryTimestamps(opts)
 }
 
 func durationUsec(d time.Duration) uint64 {
@@ -1067,6 +1158,8 @@ func (l *Log) scanChainState() (chainState, error) {
 	return state, nil
 }
 
+// readJournalHeader skips the every-open refusals, so a file no open accepts
+// still passes on its sequence identity to the Log replacing it.
 func readJournalHeader(path string) (journalHeader, error) {
 	f, err := openReaderFile(path)
 	if err != nil {
@@ -1077,7 +1170,7 @@ func readJournalHeader(path string) (journalHeader, error) {
 	if _, err := f.ReadAt(buf, 0); err != nil {
 		return journalHeader{}, err
 	}
-	return parseHeader(buf)
+	return decodeHeader(buf)
 }
 
 func committedJournalSize(path string, fallback uint64) uint64 {
@@ -1137,14 +1230,14 @@ func validateRotationPolicy(policy RotationPolicy) error {
 	return nil
 }
 
-func deriveRotationPolicy(rotation RotationPolicy, retention RetentionPolicy, compact bool) RotationPolicy {
+func deriveRotationPolicy(rotation RotationPolicy, retention RetentionPolicy) RotationPolicy {
 	resolved := rotation
 	if resolved.MaxFileSize == nil && retention.MaxBytes != nil {
 		size := *retention.MaxBytes / derivedRotationFraction
 		if size == 0 {
 			size = 1
 		}
-		size = normalizeJournalMaxFileSize(size, compact)
+		size = normalizeJournalMaxFileSize(size)
 		resolved.MaxFileSize = &size
 	}
 	if resolved.MaxDuration == nil && retention.MaxAge != nil {
@@ -1237,6 +1330,40 @@ func parseArchivedJournalName(name, source string) (archivedJournalFile, bool) {
 		return archivedJournalFile{}, false
 	}
 	return archivedJournalFile{headSeqnum: headSeqnum, headRealtime: headRealtime}, true
+}
+
+// disposedMicrosLimit is systemd's realtime limit; earlier SDK releases wrote
+// disposed-name timestamps in nanoseconds, which are all above it.
+const disposedMicrosLimit = 1 << 55
+
+// parseDisposedJournalName reads <active stem>@<usec>-<number>.journal~. For
+// retention the timestamp stands in for head realtime and the number for head
+// seqnum, as the Rust repository orders these files.
+func parseDisposedJournalName(name, source string) (archivedJournalFile, bool) {
+	stem, ok := strings.CutSuffix(name, ".journal~")
+	if !ok {
+		return archivedJournalFile{}, false
+	}
+	at := strings.LastIndexByte(stem, '@')
+	if at < 0 || (stem[:at] != source && !strings.HasPrefix(stem[:at], source+"@")) {
+		return archivedJournalFile{}, false
+	}
+	stamp, number, ok := strings.Cut(stem[at+1:], "-")
+	if !ok {
+		return archivedJournalFile{}, false
+	}
+	realtime, err := strconv.ParseUint(stamp, 16, 64)
+	if err != nil {
+		return archivedJournalFile{}, false
+	}
+	seqnum, err := strconv.ParseUint(number, 16, 64)
+	if err != nil {
+		return archivedJournalFile{}, false
+	}
+	if realtime >= disposedMicrosLimit {
+		realtime /= 1000
+	}
+	return archivedJournalFile{headSeqnum: seqnum, headRealtime: realtime, disposed: true}, true
 }
 
 func validateJournalSource(source string) error {

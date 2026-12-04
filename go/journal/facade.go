@@ -1,7 +1,6 @@
 package journal
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"sort"
@@ -599,15 +598,8 @@ func SdJournalProcessOutput(j *sdJournal, entry *Entry) (string, error) {
 	case "export":
 		return ExportEntry(entry), nil
 	case "json":
-		result, err := JSONEntry(entry)
-		if err != nil {
-			return "", err
-		}
-		encoded, err := json.Marshal(result)
-		if err != nil {
-			return "", err
-		}
-		return string(encoded) + "\n", nil
+		// Full values, as before; the SDK facade never truncates to null.
+		return string(legacyJSONEncoder().AppendJSON(nil, entry)), nil
 	default:
 		return formatEntryText(entry), nil
 	}
@@ -625,10 +617,18 @@ func formatEntryText(entry *Entry) string {
 }
 
 func SdJournalListBoots(j *sdJournal) ([]BootInfo, error) {
-	if dr, ok := j.reader.(*DirectoryReader); ok {
-		return dr.ListBoots()
+	return SdJournalListBootsWithOptions(j, BootListOptions{})
+}
+
+// SdJournalListBootsWithOptions is SdJournalListBoots with the given options.
+func SdJournalListBootsWithOptions(j *sdJournal, options BootListOptions) ([]BootInfo, error) {
+	lister, ok := j.reader.(interface {
+		ListBootsWithOptions(BootListOptions) ([]BootInfo, error)
+	})
+	if !ok {
+		return nil, ErrUnsupported
 	}
-	return nil, ErrUnsupported
+	return lister.ListBootsWithOptions(options)
 }
 
 func SdJournalQueryUniqueState(j *sdJournal, field string) error {

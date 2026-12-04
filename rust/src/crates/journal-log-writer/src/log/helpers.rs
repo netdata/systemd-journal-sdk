@@ -35,15 +35,7 @@ pub(super) fn filter_structured_fields_for_journal_app<'a>(
 }
 
 pub(super) fn is_journal_app_field_name(field_name: &[u8]) -> bool {
-    if field_name.is_empty() || field_name.len() > 64 {
-        return false;
-    }
-    if field_name[0] == b'_' || field_name[0].is_ascii_digit() {
-        return false;
-    }
-    field_name
-        .iter()
-        .all(|&b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    journal_core::file::writer::is_journal_field_name_valid(field_name, false)
 }
 
 #[cfg(feature = "serde-api")]
@@ -200,6 +192,15 @@ pub(super) fn validate_config(config: &Config) -> Result<()> {
                 .to_string(),
         ));
     }
+    // systemd accepts realtime in (0, 2^55); seed + 1 must stay in that range.
+    if config
+        .fresh_realtime_seed_usec
+        .is_some_and(|seed| seed >= (1 << 55) - 1)
+    {
+        return Err(WriterError::InvalidConfig(
+            "fresh realtime seed must be below 2^55 - 1".to_string(),
+        ));
+    }
     if config.rotation_policy.size_of_journal_file == Some(0) {
         return Err(WriterError::InvalidConfig(
             "rotation max file size must be greater than 0".to_string(),
@@ -245,12 +246,12 @@ pub(super) fn align_to(value: u64, alignment: u64) -> u64 {
     value.saturating_add(alignment.saturating_sub(1)) & !(alignment.saturating_sub(1))
 }
 
-pub(super) fn normalize_derived_max_file_size(size: u64, compact: bool) -> u64 {
-    let mut size = align_to(size.max(1), PAGE_SIZE);
-    if compact && size > JOURNAL_COMPACT_SIZE_MAX {
-        size = JOURNAL_COMPACT_SIZE_MAX;
-    }
-    size.max(JOURNAL_FILE_SIZE_MIN)
+/// Writers stop every file at the compact offset limit, so it caps derived
+/// sizes for regular files too.
+pub(super) fn normalize_derived_max_file_size(size: u64) -> u64 {
+    align_to(size.max(1), PAGE_SIZE)
+        .min(JOURNAL_COMPACT_SIZE_MAX)
+        .max(JOURNAL_FILE_SIZE_MIN)
 }
 
 pub(super) fn derive_rotation_policy(config: &Config) -> RotationPolicy {
@@ -260,7 +261,6 @@ pub(super) fn derive_rotation_policy(config: &Config) -> RotationPolicy {
     {
         rotation.size_of_journal_file = Some(normalize_derived_max_file_size(
             retention_size / DERIVED_ROTATION_FRACTION,
-            config.compact,
         ));
     }
     if rotation.duration_of_journal_file.is_none()
@@ -275,4 +275,52 @@ pub(super) fn derive_rotation_policy(config: &Config) -> RotationPolicy {
         rotation.duration_of_journal_file = Some(std::time::Duration::from_micros(micros));
     }
     rotation
+}
+
+#[cfg(test)]
+mod field_name_tests {
+    use super::is_journal_app_field_name;
+
+    #[test]
+    fn journal_app_field_names_follow_journald_rules() {
+        let max = "A".repeat(64);
+        let too_long = "A".repeat(65);
+        for name in ["MESSAGE", "X1_", "A", max.as_str(), "CODE_LINE", "Z9"] {
+            assert!(
+                is_journal_app_field_name(name.as_bytes()),
+                "{name} rejected"
+            );
+        }
+        for name in [
+            "",
+            too_long.as_str(),
+            "_PID",
+            "__CURSOR",
+            "1ABC",
+            "lower",
+            "Mixed",
+            "A-B",
+            "A=B",
+            "A B",
+        ] {
+            assert!(
+                !is_journal_app_field_name(name.as_bytes()),
+                "{name} accepted"
+            );
+        }
+        assert!(!is_journal_app_field_name(b"\xffNAME"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn derived_rotation_size_is_clamped_for_regular_files() {
+        assert_eq!(
+            normalize_derived_max_file_size(3 << 40),
+            JOURNAL_COMPACT_SIZE_MAX
+        );
+    }
 }
