@@ -81,6 +81,7 @@ struct TailState {
     tail_boot_id: Uuid,
     tail_monotonic: u64,
     head_realtime: u64,
+    n_entries: u64,
 }
 
 fn read_u64_le(buf: &[u8], offset: usize) -> Option<u64> {
@@ -112,6 +113,27 @@ fn tail_state_from_raw_header(file: &repository::File) -> Option<TailState> {
         tail_boot_id: read_uuid(&buf, 56)?,
         tail_monotonic: read_u64_le(&buf, 200)?,
         head_realtime: read_u64_le(&buf, 184)?,
+        n_entries: read_u64_le(&buf, 152)?,
+    })
+}
+
+/// Reads a chain file's tail state from its parsed header, or from the raw
+/// header bytes when the file does not open.
+fn tail_state_of(file: &repository::File) -> Option<TailState> {
+    let window_size = 4096;
+    let Ok(jf) = JournalFile::<Mmap>::open(file, window_size) else {
+        return tail_state_from_raw_header(file);
+    };
+    let header = jf.journal_header_ref();
+    Some(TailState {
+        state: header.state,
+        seqnum_id: Uuid::from_bytes(header.seqnum_id),
+        tail_seqnum: header.tail_entry_seqnum,
+        tail_realtime: header.tail_entry_realtime,
+        tail_boot_id: Uuid::from_bytes(header.tail_entry_boot_id),
+        tail_monotonic: header.tail_entry_monotonic,
+        head_realtime: header.head_entry_realtime,
+        n_entries: header.n_entries,
     })
 }
 
@@ -179,7 +201,7 @@ impl OwnedChain {
 
     pub(super) fn tail_identity(&self, include_active: bool) -> Result<Option<(Uuid, u64)>> {
         Ok(self
-            .tail_state(include_active)?
+            .tail_state(include_active, false)?
             .map(|tail| (tail.seqnum_id, tail.tail_seqnum)))
     }
 
@@ -197,26 +219,8 @@ impl OwnedChain {
                 continue;
             }
 
-            let window_size = 4096;
-            let candidate = match JournalFile::<Mmap>::open(&file, window_size) {
-                Ok(jf) => {
-                    let header = jf.journal_header_ref();
-                    TailState {
-                        state: header.state,
-                        seqnum_id: Uuid::from_bytes(header.seqnum_id),
-                        tail_seqnum: header.tail_entry_seqnum,
-                        tail_realtime: header.tail_entry_realtime,
-                        tail_boot_id: Uuid::from_bytes(header.tail_entry_boot_id),
-                        tail_monotonic: header.tail_entry_monotonic,
-                        head_realtime: header.head_entry_realtime,
-                    }
-                }
-                Err(_) => {
-                    let Some(raw_state) = tail_state_from_raw_header(&file) else {
-                        continue;
-                    };
-                    raw_state
-                }
+            let Some(candidate) = tail_state_of(&file) else {
+                continue;
             };
             if candidate.state != JournalState::Online as u8 {
                 continue;
@@ -238,7 +242,7 @@ impl OwnedChain {
     }
 
     pub(super) fn tail_realtime(&self, include_active: bool) -> Result<Option<Microseconds>> {
-        let Some(tail) = self.tail_state(include_active)? else {
+        let Some(tail) = self.tail_state(include_active, true)? else {
             return Ok(None);
         };
         // Tails outside systemd's range, which earlier releases could write,
@@ -253,12 +257,15 @@ impl OwnedChain {
 
     pub(super) fn tail_boot_clock(&self, include_active: bool) -> Result<Option<(Uuid, u64)>> {
         Ok(self
-            .tail_state(include_active)?
-            .filter(|tail| tail.tail_seqnum > 0)
+            .tail_state(include_active, true)?
             .map(|tail| (tail.tail_boot_id, tail.tail_monotonic)))
     }
 
-    fn tail_state(&self, include_active: bool) -> Result<Option<TailState>> {
+    /// Elects the newest file by tail seqnum, then head realtime. Sequence
+    /// identity counts every file, so seqnums are never reused; clocks come
+    /// only from files with entries, because systemd copies the previous tail
+    /// seqnum into a new, empty file whose clocks are zero.
+    fn tail_state(&self, include_active: bool, with_entries: bool) -> Result<Option<TailState>> {
         let mut selected = None;
         for entry in std::fs::read_dir(&self.path)? {
             let Ok(entry) = entry else {
@@ -272,27 +279,12 @@ impl OwnedChain {
                 continue;
             }
 
-            let window_size = 4096;
-            let candidate = match JournalFile::<Mmap>::open(&file, window_size) {
-                Ok(jf) => {
-                    let header = jf.journal_header_ref();
-                    TailState {
-                        state: header.state,
-                        seqnum_id: Uuid::from_bytes(header.seqnum_id),
-                        tail_seqnum: header.tail_entry_seqnum,
-                        tail_realtime: header.tail_entry_realtime,
-                        tail_boot_id: Uuid::from_bytes(header.tail_entry_boot_id),
-                        tail_monotonic: header.tail_entry_monotonic,
-                        head_realtime: header.head_entry_realtime,
-                    }
-                }
-                Err(_) => {
-                    let Some(raw_state) = tail_state_from_raw_header(&file) else {
-                        continue;
-                    };
-                    raw_state
-                }
+            let Some(candidate) = tail_state_of(&file) else {
+                continue;
             };
+            if with_entries && candidate.n_entries == 0 {
+                continue;
+            }
             let replace = selected.as_ref().is_none_or(|current: &TailState| {
                 candidate.tail_seqnum > current.tail_seqnum
                     || (candidate.tail_seqnum == current.tail_seqnum

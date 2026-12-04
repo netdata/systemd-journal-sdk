@@ -7,7 +7,7 @@ pub mod error;
 pub use error::RegistryError;
 
 use crate::registry::error::Result;
-use crate::repository::{Repository as BaseRepository, scan_journal_files};
+use crate::repository::{MAX_SCAN_DEPTH, Repository as BaseRepository, scan_journal_files};
 use crate::{File, FileInfo, TimeRange};
 use journal_common::Seconds;
 use journal_common::collections::{HashMap, HashSet};
@@ -165,43 +165,85 @@ fn absolute_directory(path: &str) -> Result<String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Coverage {
     Covered,
-    /// Proven unreachable: outside `outer`, through `..`, or behind a
-    /// symlink or non-directory.
+    /// Proven unreachable: outside `outer`, through `..`, deeper than the
+    /// scan goes, or behind a non-directory.
     NotCovered,
-    /// A component could not be inspected, usually because it was removed.
-    /// Callers treat this as covered, the lexical answer, so a vanished
-    /// directory neither needs its own notify watch nor drops files.
-    Unknown,
+    /// A component no longer exists. A vanished directory needs no notify
+    /// watch of its own, and its files are no longer reached.
+    Missing,
+    /// A component exists but could not be inspected (for example EACCES).
+    /// Treated as covered: once `..` is rejected, only a plain name below
+    /// `outer` gets here, which neither the scan nor a watch of its own can
+    /// reach, so its files are kept and no watch is armed for it.
+    Uninspectable,
 }
 
-/// Neither the scan nor the notify watch follows a nested symlink, and a `..`
-/// component leaves the tree, so a lexical prefix alone is not enough: every
-/// component below `outer` must be a plain name naming a real directory.
+/// Both the scan and the notify watch follow symlinks, as the Netdata plugin
+/// does, but a `..` component leaves the tree and the scan stops
+/// [`MAX_SCAN_DEPTH`] levels down, so a lexical prefix alone is not enough:
+/// every component below `outer` must be a plain name naming a directory.
 fn covers(outer: &str, inner: &Path) -> Coverage {
     let Ok(rest) = inner.strip_prefix(outer) else {
         return Coverage::NotCovered;
     };
+    // Reject `..` before touching the disk, so an unreadable component in
+    // front of it cannot hide it.
+    if rest
+        .components()
+        .any(|component| !matches!(component, Component::Normal(_)))
+        || rest.components().count() > MAX_SCAN_DEPTH
+    {
+        return Coverage::NotCovered;
+    }
     let mut current = PathBuf::from(outer);
     for component in rest.components() {
-        let Component::Normal(name) = component else {
-            return Coverage::NotCovered;
-        };
-        current.push(name);
-        match std::fs::symlink_metadata(&current) {
+        current.push(component);
+        match std::fs::metadata(&current) {
             Ok(metadata) if metadata.is_dir() => {}
             Ok(_) => return Coverage::NotCovered,
-            Err(_) => return Coverage::Unknown,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Coverage::Missing,
+            Err(_) => return Coverage::Uninspectable,
         }
     }
     Coverage::Covered
 }
 
-/// Whether a watched directory reaches the journal file at `path`.
+/// Whether a watched directory reaches the journal file at `path`. A file
+/// whose directory vanished is not reached; one whose directory cannot be
+/// inspected is kept.
 fn reached<'a>(mut watched: impl Iterator<Item = &'a String>, path: &Path) -> bool {
     let Some(parent) = path.parent() else {
         return false;
     };
-    watched.any(|dir| covers(dir, parent) != Coverage::NotCovered)
+    watched.any(|dir| {
+        matches!(
+            covers(dir, parent),
+            Coverage::Covered | Coverage::Uninspectable
+        )
+    })
+}
+
+/// Drops watched directories that no longer exist, as systemd frees a
+/// journal directory once it is deleted, and returns them. A path with `..`
+/// fails to resolve while any directory it passes through is missing, even
+/// though its target and its notify watch are intact, so it is dropped only
+/// when its own removal is reported.
+fn drop_vanished(watched: &mut HashSet<String>) -> Vec<String> {
+    let vanished: Vec<String> = watched
+        .iter()
+        .filter(|dir| {
+            Path::new(dir.as_str())
+                .components()
+                .all(|c| !matches!(c, Component::ParentDir))
+                && matches!(std::fs::metadata(dir.as_str()), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        })
+        .cloned()
+        .collect();
+    for dir in &vanished {
+        info!("watched directory {} no longer exists; dropping it", dir);
+        watched.remove(dir);
+    }
+    vanished
 }
 
 /// Watched directories that need a notify watch: those not covered by
@@ -250,20 +292,23 @@ impl RegistryInner {
 
         let previous = self.armed_directories.clone();
 
-        for dir in &to_remove {
-            if let Err(e) = self.disarm(dir) {
-                warn!(
-                    "removing notify watch for {} failed ({}); rebuilding the watcher",
-                    dir, e
-                );
-                return match self.rebuild(&target) {
-                    Ok(()) => Ok(target.into_iter().collect()),
-                    Err(e) => {
-                        self.restore(&previous);
-                        Err(e)
-                    }
-                };
+        // notify drops every watch whose path starts with a removed one (a
+        // `..` path), and inotify shares one watch per inode across symlinked
+        // paths, so a removal can silently disarm a directory that stays in
+        // the target. Re-arm everything from scratch instead.
+        if !to_remove.is_empty() {
+            for dir in &to_remove {
+                if let Err(e) = self.disarm(dir) {
+                    warn!("removing notify watch for {} failed ({})", dir, e);
+                }
             }
+            return match self.rebuild(&target) {
+                Ok(()) => Ok(target.into_iter().collect()),
+                Err(e) => {
+                    self.restore(&previous);
+                    Err(e)
+                }
+            };
         }
         for dir in &to_add {
             if let Err(e) = self.monitor.watch_directory(dir) {
@@ -366,6 +411,46 @@ impl RegistryInner {
         Ok(())
     }
 
+    /// Drops watched directories that no longer exist, with their notify
+    /// watches, and forgets their files that no remaining watched directory
+    /// reaches.
+    fn forget_vanished(&mut self) {
+        let vanished = drop_vanished(&mut self.watched_directories);
+        self.forget_dropped(vanished);
+    }
+
+    /// A watched directory whose removal notify reported is dropped even if
+    /// its path is not checkable (a `..` path), unless it exists again.
+    fn forget_removed(&mut self, dir: String) {
+        if std::fs::metadata(&dir).is_ok() {
+            return;
+        }
+        info!("watched directory {} was removed; dropping it", dir);
+        self.watched_directories.remove(&dir);
+        self.forget_dropped(vec![dir]);
+        self.forget_vanished();
+    }
+
+    fn forget_dropped(&mut self, vanished: Vec<String>) {
+        if vanished.is_empty() {
+            return;
+        }
+        for dir in &vanished {
+            // The kernel dropped the watch with the directory; drop notify's
+            // entry too, so watching the path again later arms it afresh.
+            if self.armed_directories.remove(dir) {
+                if let Err(e) = self.monitor.unwatch_directory(dir) {
+                    trace!("notify watch for vanished {} already gone: {}", dir, e);
+                }
+            }
+        }
+        let watched = &self.watched_directories;
+        self.repository.retain_files(|file| {
+            let path = file.as_path();
+            !vanished.iter().any(|dir| path.starts_with(dir)) || reached(watched.iter(), path)
+        });
+    }
+
     fn reconcile_logged(&mut self, dir: &str) {
         if let Err(e) = self.reconcile(dir) {
             error!("failed to rescan {}: {}", dir, e);
@@ -400,9 +485,13 @@ impl Registry {
     /// A relative directory is resolved against the working directory at call
     /// time, lexically (symlinks and `..` are kept); an empty one is refused.
     /// Trailing separators are ignored. Directories may overlap: a directory
-    /// inside or around one already watched is supported. A directory reached
-    /// only through a symlink or `..` keeps its own watch, because neither the
-    /// scan nor notify follows those paths. On error the
+    /// inside or around one already watched is supported. Symlinked
+    /// directories and journal files are followed, as the Netdata plugin does:
+    /// each directory is scanned once by its resolved path, and the scan stops
+    /// ten levels down. A directory reached only through `..` or below that
+    /// depth keeps its own watch. A watched directory that no longer exists
+    /// is dropped, with its files, at the next watch or unwatch call or when
+    /// its removal is reported. On error the
     /// registry is left unchanged, except that a watch which could not be
     /// restored is logged and stays disarmed. After success, a failed rescan of
     /// a directory whose watch changed hands is logged, not returned, because
@@ -410,6 +499,7 @@ impl Registry {
     pub fn watch_directory(&self, path: &str) -> Result<()> {
         let dir = absolute_directory(path)?;
         let mut inner = self.inner.write();
+        inner.forget_vanished();
 
         if inner.watched_directories.contains(&dir) {
             warn!("Directory {} is already being watched", dir);
@@ -454,6 +544,7 @@ impl Registry {
     pub fn unwatch_directory(&self, path: &str) -> Result<()> {
         let dir = absolute_directory(path)?;
         let mut inner = self.inner.write();
+        inner.forget_vanished();
 
         if !inner.watched_directories.contains(&dir) {
             warn!("directory {} is not being watched", dir);
@@ -491,6 +582,13 @@ impl Registry {
             }
             EventKind::Remove(_) => {
                 for path in &event.paths {
+                    if let Some(dir) = path
+                        .to_str()
+                        .filter(|dir| inner.watched_directories.contains(*dir))
+                    {
+                        inner.forget_removed(dir.to_string());
+                        continue;
+                    }
                     Self::remove_event_path(&mut inner, path);
                 }
             }

@@ -16,9 +16,6 @@ pub struct DirectoryReader {
     key_position: Option<(usize, NonZeroU64)>,
     boundary: DirectoryBoundary,
     direction: Option<Direction>,
-    /// Set by a sequential forward EOF: the next forward step polls every file
-    /// again, because files before the parked one may grow.
-    poll_from_first: bool,
     /// Set by a forward cursor seek that found no entry: reversing continues
     /// from each file's own seek location instead of the tail, so entries
     /// appended after the seek are not returned by previous.
@@ -191,7 +188,6 @@ impl DirectoryReader {
             key_position: None,
             boundary: DirectoryBoundary::Head,
             direction: None,
-            poll_from_first: false,
             past_end: false,
             boot_newest,
             unique_cache: HashMap::new(),
@@ -295,9 +291,8 @@ impl DirectoryReader {
         ) {
             return Ok(false);
         }
-        let poll_from_first = std::mem::take(&mut self.poll_from_first);
         if self.can_step_sequential(direction) {
-            return self.step_sequential(direction, poll_from_first);
+            return self.step_sequential(direction);
         }
 
         self.merging = true;
@@ -997,7 +992,8 @@ impl DirectoryReader {
             self.pending_realtime_seek = self.realtime_seek_bound.map(|(usec, _)| usec);
         }
         // Revalidate changed matches from the committed key, not prefetched rows.
-        self.merging = self.current_key.is_some();
+        // A past-end seek has no key; merging keeps each file's own seek location.
+        self.merging = self.current_key.is_some() || self.past_end;
         self.direction = None;
         self.realtime_seek_bound = None;
         self.reset_candidates();
@@ -1025,7 +1021,7 @@ impl DirectoryReader {
         true
     }
 
-    fn step_sequential(&mut self, direction: Direction, poll_from_first: bool) -> Result<bool> {
+    fn step_sequential(&mut self, direction: Direction) -> Result<bool> {
         if self.files.is_empty() {
             self.clear_current_directory_entry();
             return Ok(false);
@@ -1033,10 +1029,6 @@ impl DirectoryReader {
 
         if self.direction != Some(direction) {
             self.reset_sequential_direction(direction);
-        } else if poll_from_first && direction == Direction::Forward {
-            // Each file reader stays at its own end, so polling from the first
-            // file returns only appends.
-            self.index = 0;
         }
 
         match direction {
@@ -1084,8 +1076,12 @@ impl DirectoryReader {
             }
             self.index += 1;
         }
-        self.poll_from_first = true;
-        self.finish_sequential_end()
+        let result = self.finish_sequential_end();
+        // Appends after end-of-data can land in any file, so later forward
+        // steps merge all files from each file's own end, as libsystemd does.
+        self.merging = true;
+        self.reset_candidates();
+        result
     }
 
     fn step_sequential_backward(&mut self) -> Result<bool> {

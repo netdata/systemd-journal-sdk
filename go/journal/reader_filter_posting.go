@@ -118,6 +118,9 @@ func (r *Reader) recoveredFilterPostingCount(header dataHeader) (uint64, error) 
 			return 0, readerBoundsError{start, wanted * r.offsetArrayItemSize(), r.fileSize}
 		}
 		remaining -= wanted
+		if arrayLinkOverlaps(offset, array) {
+			return 0, errCorruptObject
+		}
 		if remaining > 0 && array.nextArrayOffset != 0 {
 			if array.nextArrayOffset <= highest {
 				if err := rejectArrayRevisit(r, header.entryArrayOffset, offset, array.nextArrayOffset, errCorruptObject); err != nil {

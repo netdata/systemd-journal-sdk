@@ -398,6 +398,11 @@ notify 8.2 stale-entry bug by rebuilding its watcher.
 
 - 2026-12-02: three registry watch defects found in the PR #25 review; fixed.
   See `## Regression - 2026-12-02`.
+- 2026-12-03: a deleted watched child blocked later watch calls (PR #25
+  second review); fixed. See `## Regression - 2026-12-03`.
+- 2026-12-04: renamed-away child, `..` paths, vanished children, parent
+  unwatch and symlinks (PR #25 follow-ups); fixed in SOW-0184. See
+  `## Regression - 2026-12-04`.
 
 ## Regression - 2026-12-02
 
@@ -450,23 +455,87 @@ updated a time range for an unregistered file.
   and `AGENTS.md` need no change, and the ledger is unchanged because the SOW
   stays completed.
 
-### Second Review Pass - 2026-12-03
+## Regression - 2026-12-03
 
-The PR review found that the reachability check above failed closed when a
-watched child was deleted on disk: `covers` reported "not covered" for the
+### What Broke
+
+The PR #25 second review found that the reachability check above failed
+closed when a watched child was deleted on disk: `covers` reported "not covered" for the
 vanished path, `outermost` then asked notify to watch it, and every later
 `watch_directory` / `unwatch_directory` call failed with notify's
 `PathNotFound` until the caller unwatched the deleted child.
 
-- Fix: `covers` returns a tri-state `Coverage`. Covered and proven-unreachable
+### Why Validation Missed It
+
+No test removed a watched directory on disk between registry calls.
+
+### Fix
+
+- `covers` returns a tri-state `Coverage`. Covered and proven-unreachable
   (outside the directory, `..`, symlink or non-directory) keep their meaning;
   a component that cannot be inspected (usually removed) is `Unknown`, which
   every caller treats as covered, the lexical answer the registry gave before
   the reachability check. A vanished child therefore needs no notify watch of
   its own, and its files are neither kept by unwatch nor shielded from the
   parent's rescan.
+### Validation
+
 - Test: `deleted_child_does_not_block_unrelated_watch` (watch `a`, watch
   `a/c`, remove `a/c`, then watch and unwatch an unrelated directory and
   unwatch the deleted child). Fails with the `mod.rs` change reverted, passes
   at head.
 - Validation: Rust workspace and Go suites pass.
+
+## Regression - 2026-12-04
+
+### What Broke
+
+PR #25's last review reproduced follow-ups at the merged head:
+
+1. A watched child renamed out of the tree stayed registered after its
+   unwatch: `reached` treated a missing directory as covered.
+2. A `..` watch path lost its notify watch when a component before the `..`
+   could not be inspected: `covers` inspected the disk before seeing `..`.
+3. `unwatch(parent)` failed after a watched child was deleted, because the
+   child had to be re-armed.
+4. Unwatching a parent dropped the notify watch of a separately armed child
+   under it (notify drops watches by path prefix).
+5. The scan did not follow symlinks while notify did, and the rustdoc said
+   neither did.
+
+### Why Validation Missed It
+
+The 2026-12-03 fix chose "missing counts as covered" for every caller
+without tests for a renamed child, an uninspectable component, an unwatch
+of the parent, or a scan through a symlink.
+
+### Fix
+
+Implemented in SOW-0184 (decisions 4B and 5B):
+
+- `covers` rejects any non-plain component before touching the disk and
+  separates a missing component from an uninspectable one; `reached`
+  forgets files under a missing directory and keeps those it cannot inspect.
+- A watched directory that no longer exists is dropped with its files, at
+  the next watch or unwatch call or when notify reports its removal, as
+  systemd frees a deleted journal directory (`systemd/systemd @ v260.1`
+  `src/libsystemd/sd-journal/sd-journal.c:3087`). A `..` path is dropped only
+  on its own removal event.
+- Any notify watch removal rebuilds the watcher.
+- The scan follows symlinked directories and journal files like the Netdata
+  plugin (`netdata/netdata @ c2f7f7a695`
+  `src/collectors/systemd-journal.plugin/systemd-journal-files.c:643-707`):
+  visited directories by resolved path, depth cap 10; notify follows
+  symlinks explicitly. The rustdoc states this.
+
+### Validation
+
+- `tests/watch_reachability.rs`: `renamed_away_child_files_are_forgotten`,
+  `dotdot_watch_survives_transient_missing_component`,
+  `parent_unwatch_keeps_dotdot_child_armed`,
+  `symlinked_directories_and_files_are_followed`,
+  `scan_stops_below_maximum_depth`, and the symlinked-child unwatch test
+  updated to the new behavior; `tests/overlapping_watches.rs`:
+  `unwatch_parent_after_watched_child_vanished_succeeds` replaces the test
+  that expected the failure. All seven fail with the source change reverted
+  and pass with it; the registry suite passed five consecutive runs.

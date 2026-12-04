@@ -636,16 +636,39 @@ impl PartialOrd for File {
     }
 }
 
-/// Scan a directory recursively for journal files
+/// Directories more than this many levels below a watched directory are not
+/// scanned, as in the Netdata systemd-journal plugin.
+pub(crate) const MAX_SCAN_DEPTH: usize = 10;
+
+/// Scan a directory recursively for journal files, as the Netdata
+/// systemd-journal plugin does: symlinked directories and journal files are
+/// followed, a directory reached twice (by its resolved path) is scanned once,
+/// and recursion stops [`MAX_SCAN_DEPTH`] levels down. Files keep the path
+/// they were reached by, which is the path notify reports for them. An
+/// unreadable entry below `path`, such as a dangling symlink, is skipped.
 pub fn scan_journal_files(path: &str) -> Result<Vec<File>> {
     let mut files = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    let walk = walkdir::WalkDir::new(path)
+        .follow_links(true)
+        .max_depth(MAX_SCAN_DEPTH + 1)
+        .into_iter()
+        .filter_entry(|entry| {
+            !entry.file_type().is_dir()
+                || std::fs::canonicalize(entry.path()).map_or(true, |real| visited.insert(real))
+        });
 
-    for entry in walkdir::WalkDir::new(path).follow_links(false) {
-        let entry = entry?;
-        let path = entry.path();
-
-        if path.is_file() {
-            if let Some(file) = File::from_path(path) {
+    for entry in walk {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) if e.depth() > 0 => {
+                tracing::debug!("skipping unreadable journal path: {}", e);
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if entry.file_type().is_file() {
+            if let Some(file) = File::from_path(entry.path()) {
                 files.push(file);
             }
         }

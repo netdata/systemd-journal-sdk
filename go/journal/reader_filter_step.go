@@ -33,18 +33,15 @@ func (r *Reader) stepFiltered(direction Direction) (bool, error) {
 		}
 	}
 	f := r.filter
-	if direction == DirectionBackward && r.edge == edgeTail && r.liveRefreshAllowed() {
-		// libsystemd resolves a tail location against the current population.
-		grown, err := r.liveEntriesChanged()
-		if err == nil && grown {
-			var changed bool
-			changed, err = r.refreshEntryOffsets()
-			if changed {
-				f.stale, f.walkValid = true, false
-			}
-		}
+	if direction == DirectionBackward && (r.edge == edgeTail || r.realtimeSeek != nil) {
+		// libsystemd resolves tail and realtime seek locations against the
+		// current population.
+		changed, err := r.refreshLiveEntries()
 		if err != nil {
 			return false, err
+		}
+		if changed {
+			f.stale, f.walkValid = true, false
 		}
 	}
 	if f.retry {

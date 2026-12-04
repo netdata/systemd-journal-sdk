@@ -867,7 +867,11 @@ fn lz4_uncompressed_size(payload: &[u8]) -> Result<usize> {
         .map_err(|_| JournalError::DecompressorError)?;
     let uncompressed_size = usize::try_from(u64::from_le_bytes(size_bytes))
         .map_err(|_| JournalError::DecompressorError)?;
-    if uncompressed_size > MAX_UNCOMPRESSED_DATA_OBJECT_SIZE {
+    // An lz4 block decodes to at most 255 times its size, so a larger prefix
+    // is forged; reject it before allocating, as journal-core does.
+    if uncompressed_size > MAX_UNCOMPRESSED_DATA_OBJECT_SIZE
+        || uncompressed_size > (payload.len() - 8).saturating_mul(255)
+    {
         return Err(JournalError::DecompressorError);
     }
     Ok(uncompressed_size)
@@ -1022,6 +1026,16 @@ impl<B: ByteSlice> DataObject<B> {
 mod tests {
     use super::*;
     use std::io::Read;
+
+    #[test]
+    fn lz4_size_prefix_beyond_maximum_expansion_is_rejected() {
+        let mut payload = (1024u64 * 1024).to_le_bytes().to_vec();
+        payload.extend_from_slice(&[0u8; 16]);
+        assert!(lz4_uncompressed_size(&payload).is_err());
+        let mut payload = 4080u64.to_le_bytes().to_vec();
+        payload.extend_from_slice(&[0u8; 16]);
+        assert_eq!(lz4_uncompressed_size(&payload).unwrap(), 4080);
+    }
 
     fn data_object_bytes(payload: &[u8], flags: u8) -> Vec<u8> {
         let header = DataObjectHeader {

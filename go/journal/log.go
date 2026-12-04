@@ -284,9 +284,15 @@ type chainState struct {
 	activePath         string
 	activeTailSeqnum   uint64
 	activeHeadRealtime uint64
-	tailRealtime       uint64
-	tailMonotonic      uint64
-	tailBootID         UUID
+	tailHeadRealtime   uint64
+	// Clock fields come from the newest file with entries: systemd copies the
+	// previous tail seqnum into a new, empty file whose clocks are zero.
+	hasClock          bool
+	clockSeqnum       uint64
+	clockHeadRealtime uint64
+	tailRealtime      uint64
+	tailMonotonic     uint64
+	tailBootID        UUID
 }
 
 // NewLog creates a high-level directory writer. Files are stored below
@@ -475,7 +481,7 @@ func (l *Log) applyChainTailState(state chainState, explicitHeadSeqnum, explicit
 	if !explicitSeqnumID {
 		l.options.SeqnumID = state.seqnumID
 	}
-	l.setTailClock(state.tailBootID, state.tailRealtime, state.tailMonotonic, state.tailSeqnum > 0)
+	l.setTailClock(state.tailBootID, state.tailRealtime, state.tailMonotonic, state.hasClock)
 }
 
 func (l *Log) setTailClock(bootID UUID, realtime, monotonic uint64, hasEntry bool) {
@@ -1137,10 +1143,19 @@ func (l *Log) scanChainState() (chainState, error) {
 		if err != nil {
 			continue
 		}
-		if !state.hasTail || header.tailEntrySeqnum > state.tailSeqnum {
+		// Newest by tail seqnum, then head realtime, as in Rust.
+		if !state.hasTail || header.tailEntrySeqnum > state.tailSeqnum ||
+			(header.tailEntrySeqnum == state.tailSeqnum && header.headEntryRealtime > state.tailHeadRealtime) {
 			state.hasTail = true
 			state.tailSeqnum = header.tailEntrySeqnum
+			state.tailHeadRealtime = header.headEntryRealtime
 			state.seqnumID = header.seqnumID
+		}
+		if header.nEntries > 0 && (!state.hasClock || header.tailEntrySeqnum > state.clockSeqnum ||
+			(header.tailEntrySeqnum == state.clockSeqnum && header.headEntryRealtime > state.clockHeadRealtime)) {
+			state.hasClock = true
+			state.clockSeqnum = header.tailEntrySeqnum
+			state.clockHeadRealtime = header.headEntryRealtime
 			state.tailRealtime = header.tailEntryRealtime
 			state.tailMonotonic = header.tailEntryMonotonic
 			state.tailBootID = header.tailEntryBootID

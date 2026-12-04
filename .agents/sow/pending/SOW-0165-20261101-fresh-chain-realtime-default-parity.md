@@ -72,7 +72,9 @@ Rust `Log` caller for reliance on the wall-clock floor.
 
 ## Plan
 
-Pending user decision.
+Decided (option A, 2026-11-03). At activation: check the Netdata Rust `Log`
+callers, then change the Rust unset default to Go's zero floor, with tests in
+both languages and the docs that state the defaults.
 
 ## Execution Log
 

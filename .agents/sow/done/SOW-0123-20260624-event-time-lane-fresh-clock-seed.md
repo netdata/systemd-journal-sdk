@@ -473,6 +473,9 @@ keeps past, increasing event times verbatim); defaults and restart behavior are 
 
 - 2026-12-02: an empty eager tail file overrode the fresh realtime seed in Go
   (PR #16 review); fixed. See `## Regression - 2026-12-02`.
+- 2026-12-04: chain startup took clocks from an empty file that carries the
+  copied tail seqnum (PR #16 and #30 follow-ups); fixed in SOW-0184. See
+  `## Regression - 2026-12-04`.
 
 ## Regression - 2026-12-02
 
@@ -517,3 +520,37 @@ SOW's rule inside `setTailClock`: a zero tail realtime (no tail entry) never
 replaces the fresh realtime seed. Rust `initial_log_clock` keeps the seed
 fallback. `TestFreshSeedSurvivesEmptyEagerFile` and
 `empty_eager_file_keeps_fresh_seed` pass on the merged code.
+
+## Regression - 2026-12-04
+
+### What Broke
+
+Follow-up review found that chain startup elected the newest file by tail
+seqnum and took its clocks even when it had no entries. systemd copies the
+previous tail seqnum into a new, empty file whose clocks are zero, so Go (no
+tie-break on equal seqnums) and Rust (when the empty file was newer) could
+lose the realtime and boot-clock floor. The fresh-seed tests also did not
+assert that the eager close leaves an empty file. The "tail" wording in this
+SOW's Execution Log and Validation, `docs/Options-Reference.md`, the API
+pages and `product-scope.md` did not say which file supplies it.
+
+### Why Validation Missed It
+
+The tests built chains with the writer, which never leaves an empty file
+with a copied seqnum next to a populated one.
+
+### Fix
+
+Implemented in SOW-0184: sequence identity still counts every file; clocks
+come from the newest file with entries, tie-broken by head realtime in both
+languages (Go `scanChainState`, Rust `tail_state`). The docs and spec say
+"the newest chain file with entries and a valid tail realtime". The
+Execution Log above is left as written; this note supersedes its "tail"
+wording.
+
+### Validation
+
+Go `TestChainClockComesFromFileWithEntries` fails without the fix on both a
+seqnum tie and a newer empty file; Rust `chain_clock_comes_from_file_with_entries`
+fails without it on the newer empty file (Rust already tie-broke). Both fresh-seed
+tests now assert the empty file. Log-writer suites pass.

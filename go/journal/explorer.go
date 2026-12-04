@@ -1177,10 +1177,14 @@ func (r *Reader) visitDataEntryOffsets(header dataHeader, visit func(uint64) err
 	remaining := header.nEntries - 1
 	offset := header.entryArrayOffset
 	highest := offset
+	visited, limit := uint64(1), maxChainItems(r.fileSize)
 	for offset != 0 && remaining > 0 {
 		arrayHeader, chunkOffsets, used, err := r.readEntryArrayChunk(offset, remaining)
 		if err != nil {
 			return err
+		}
+		if visited += uint64(len(chunkOffsets)); visited > limit || arrayLinkOverlaps(offset, arrayHeader) {
+			return errCorruptObject
 		}
 		for _, entryOffset := range chunkOffsets {
 			if err := visit(entryOffset); err != nil {

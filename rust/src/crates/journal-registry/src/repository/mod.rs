@@ -46,7 +46,7 @@ pub use crate::repository::collection::{Chain, Repository};
 pub use crate::repository::error::RepositoryError;
 
 // Crate-internal only
-pub(crate) use crate::repository::file::scan_journal_files;
+pub(crate) use crate::repository::file::{MAX_SCAN_DEPTH, scan_journal_files};
 
 #[cfg(test)]
 mod tests {

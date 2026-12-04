@@ -306,6 +306,8 @@ None.
 
 - 2026-11-25: PR #28 review found query paths the same-failure scan missed.
   See `## Regression - 2026-11-25`.
+- 2026-12-04: the legacy `jf` crate lacked the lz4 expansion bound (PR #28
+  follow-up); fixed in SOW-0184. See `## Regression - 2026-12-04`.
 
 ## Regression - 2026-11-25
 
@@ -422,3 +424,26 @@ Validation:
 
 Lesson: a same-failure scan lists the callers of every function that can
 return the error, not only the call sites of the lowest-level function.
+
+## Regression - 2026-12-04
+
+### What Broke
+
+The PR #28 follow-up review found that the legacy `jf` crate's
+`lz4_uncompressed_size` accepted any size prefix, while the SDK readers bound
+it by lz4's maximum 255x expansion, so a crafted prefix could request a huge
+allocation there.
+
+### Why Validation Missed It
+
+The same-failure scan covered the SDK crates, not the legacy crate.
+
+### Fix
+
+Implemented in SOW-0184: `rust/src/crates/jf/journal_file/src/object.rs`
+rejects a size above `(payload length - 8) * 255`.
+
+### Validation
+
+`lz4_size_prefix_beyond_maximum_expansion_is_rejected` passes; the Rust
+workspace passes.
