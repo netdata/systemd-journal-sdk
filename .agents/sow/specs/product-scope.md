@@ -430,7 +430,10 @@ Current shared writer layout contract:
   through recovery and rotation. The effective boot also supplies ENTRY
   metadata and the indexed `_BOOT_ID` field.
   The realtime clamp floor comes from the persisted chain tail when one
-  exists; otherwise from the optional fresh-chain seed (Rust
+  exists: the newest chain file with entries and a valid tail realtime
+  (empty files, such as journald-rotated ones that copy the previous tail
+  seqnum with zero clocks, supply only sequence identity; SOW-0184);
+  otherwise from the optional fresh-chain seed (Rust
   `Config::fresh_realtime_seed_usec`, Go `LogConfig.FreshRealtimeSeedUsec`,
   SOW-0123). Unset, a fresh Rust chain starts at wall-clock time, so past
   caller realtime is clamped forward, while a fresh Go chain starts at zero.
