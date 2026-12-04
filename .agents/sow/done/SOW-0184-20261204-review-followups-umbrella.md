@@ -425,6 +425,9 @@ Follow-up mapping:
 
 - A-J, X6-X8, T1, W1-W4, R1-R5: implemented.
 - R6, X11, W3: implemented as artifact repairs.
+- PR #15 thread on SOW-0071's status narrative (found while answering the
+  review threads; not in the inventory): the paused and waiting lines are
+  now in the past tense.
 - X1-X5, X9, X10: already fixed in the stack; the review threads are
   answered and resolved with the commits.
 - SOW-0182, SOW-0183, SOW-0165: remain pending, repaired in place.
