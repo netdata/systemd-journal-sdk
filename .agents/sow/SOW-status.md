@@ -110,7 +110,8 @@ None.
   2026-12-06: live readers re-read the file size before rejecting a grown
   chain, backward array links that overlap are rejected in both languages,
   the registry re-arms recreated and vanished watches, dedups journal files
-  by resolved path and keeps files it cannot inspect; notify limits are
+  by resolved path, matches removals under any route (decision 13) and
+  keeps files it cannot inspect; notify limits are
   tracked by SOW-0185.
 
 - SOW-0174 - Rust Registry Unwatch Leaves Files When The Directory Key

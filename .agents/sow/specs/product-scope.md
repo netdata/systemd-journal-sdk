@@ -130,11 +130,12 @@ does not claim that a particular version has been published.
   most, and the first route to reach a directory wins, as in Netdata. A
   journal file reached by more than one route is registered once, as systemd
   keys files by their resolved path
-  (`systemd/systemd @ v262` `src/libsystemd/sd-journal/sd-journal.c:1650-1656`).
-  A scan keeps the route with no symlink in it when there is one, otherwise
-  the first of a route whose last component is not a symlink, the
-  shallowest, the lexically smallest; a file event for another route of an
-  already registered file is ignored, so the earlier route stays. A directory reached only through `..` or below that depth keeps
+  (`systemd/systemd @ v262` `src/libsystemd/sd-journal/sd-journal.c:1650-1656`),
+  under the first route found. No route can be preferred reliably: the walk
+  order follows the filesystem's directory order, and notify reports events
+  under a route it picks the same way. Events are therefore matched by the
+  file's resolved path: a creation under another route of a registered file
+  is ignored, and a removal or rename under any route unregisters it. A directory reached only through `..` or below that depth keeps
   its own notify watch. A watched directory that no longer exists is dropped
   with its files, as systemd frees a deleted journal directory; a `..` path
   is dropped only when its own removal is reported, and one recreated before

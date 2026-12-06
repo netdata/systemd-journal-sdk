@@ -126,29 +126,36 @@ func TestChainClockComesFromFileWithEntries(t *testing.T) {
 			if err := log.Close(); err != nil {
 				t.Fatal(err)
 			}
-			reader, err := OpenDirectory(machineDir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer reader.Close()
-			if err := reader.SeekTail(); err != nil {
-				t.Fatal(err)
-			}
-			if ok, err := reader.StepBack(); !ok || err != nil {
-				t.Fatalf("previous=%v,%v", ok, err)
-			}
-			got, err := reader.GetRealtimeUsec()
-			if err != nil {
-				t.Fatal(err)
-			}
-			cursor, err := reader.GetCursor()
-			if err != nil {
-				t.Fatal(err)
-			}
+			got, cursor := readNewestRow(t, machineDir)
 			wantSeqnum := fmt.Sprintf(";i=%x;", tailSeqnum+bump+1)
 			if got != realtime+1 || !strings.Contains(cursor, wantSeqnum) {
 				t.Fatalf("new row realtime=%d cursor=%s; want %d and %s", got, cursor, realtime+1, wantSeqnum)
 			}
 		})
 	}
+}
+
+// readNewestRow returns the realtime and cursor of the newest row in dir.
+func readNewestRow(t *testing.T, dir string) (uint64, string) {
+	t.Helper()
+	reader, err := OpenDirectory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if err := reader.SeekTail(); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := reader.StepBack(); !ok || err != nil {
+		t.Fatalf("previous=%v,%v", ok, err)
+	}
+	realtime, err := reader.GetRealtimeUsec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cursor, err := reader.GetCursor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return realtime, cursor
 }

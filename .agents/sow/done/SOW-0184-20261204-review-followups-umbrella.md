@@ -4,7 +4,7 @@
 
 Status: completed
 
-Sub-state: reopened 2026-12-05 for the PR #31 review round (decisions 8-12 below) and completed again 2026-12-06; ships as one pull request.
+Sub-state: reopened 2026-12-05 for the PR #31 review round (decisions 8-12 below); reopened again 2026-12-06 for decision 13 after CI failed, and completed the same day; ships as one pull request.
 
 ## Requirements
 
@@ -264,6 +264,21 @@ each verified against the code; systemd v262 and the Netdata plugin at
     systemd (ignores the second path, `sd-journal.c:2095-2099`) nor the
     Netdata plugin (5-minute full rescan, `systemd-internals.h:18`) solves it
     in the watcher itself.
+13. 2026-12-06 (user), after CI failed
+    `journal_file_reached_by_two_routes_is_registered_once`: **A, match
+    removals by the file's resolved path.** A probe of 9 directory-name
+    layouts (`root/<real>/system.journal` plus `root/<link> -> <real>`)
+    showed that the scan keeps whichever route it walks first (the symlink
+    route in 3 of 9), that notify reports events under its own route, also
+    chosen by order, and that a deleted file therefore stayed registered in
+    all 9 layouts, because removals matched the literal path. The registry
+    now records each registered file's resolved path; a remove or rename
+    event resolves its parent directory plus the file name and drops
+    whichever route was registered for that file. The registered name is the
+    first route found; the "prefer the non-symlink route" part of decision
+    10 is withdrawn, because neither the scan (directory first-visit-wins,
+    decision 11) nor notify can guarantee it. Before this PR the same
+    layout registered the file twice and a removal cleared only one.
 
 ## Plan
 
@@ -370,6 +385,14 @@ Failure handling:
   records that X6 reversed its 2026-11-25 `jf` decision; SOW-0185 tracks the
   notify limits (12A, plus the unreadable-subdirectory limit found while
   testing).
+- CI on c52c33b failed `journal_file_reached_by_two_routes_is_registered_once`
+  in the Rust coverage job: the runner walked the symlink route first, so
+  the "prefer the non-symlink route" rule did not hold. A probe of 9 layouts
+  found the larger defect behind it (decision 13): removals reported under
+  another route left deleted files registered. The registry now keeps a
+  resolved-path map and matches remove and rename events through it; the
+  scan keeps the first route found. Codacy flagged one test closure at
+  complexity 21 (limit 20); its tail-row read moved into `readNewestRow`.
 - Chunk 7: regression notes in SOW-0045, 0123, 0156, 0174, 0176, 0178;
   SOW-0182/0183 template repairs (SOW-0182 facts also cover files without a
   tail hint, its gate is blocked on the Go analysis rather than a
@@ -404,7 +427,10 @@ Acceptance criteria evidence:
   `dropping_vanished_symlink_watch_keeps_its_target_armed`,
   `deep_symlink_does_not_hide_shallow_directory`,
   `journal_file_reached_by_two_routes_is_registered_once`,
-  `rescan_keeps_files_it_cannot_inspect` (unit). Guards that pass either
+  `rescan_keeps_files_it_cannot_inspect` (unit), and after decision 13 the
+  rewritten `journal_file_reached_by_two_routes_is_registered_once` (5
+  directory-name layouts; without the route map a deleted file stays
+  registered in layout m/n). Guards that pass either
   way: Rust `filtered_previous_from_past_end_recovers_damaged_tail` (#34: a
   freshly installed filter refreshes recovery first and an installed one
   answers from cached state, so no fixture reaches the unrecovered probe;
@@ -440,6 +466,10 @@ Real-use evidence:
   (`.local/sow0045-oracle/systemd-v262-build/journalctl`, `systemd 262`):
   reader hardening PASS (552 observations), directory matrix PASS, mixed
   directory 42/42, journalctl query matrix 3,590/3,590.
+- Decision 13 change (registry only): the registry suite passed 5 times in
+  a row; clippy has no finding on the changed lines; `cargo fmt --check`
+  clean; duplication gate OK; lizard reports no function over 20 in the
+  Go test file Codacy flagged.
 - PR #31 review round, same oracle (2026-12-06): reader hardening PASS (552
   observations, 18 s), directory matrix PASS (40 s), mixed directory 42/42
   (17 s), journalctl query matrix 3,590/3,590 (212 s).
@@ -519,7 +549,8 @@ Lessons:
 Follow-up mapping (PR #31 review round):
 
 - Fixed: #46, #7/#32, #30, #28, #34, #4/#33/#41, #38, #10/#35, #11/#47,
-  #31, #48, #29 (10A), #17, #2/#37/#45, #5/#27, #19/#42, #22, #20, the
+  #31, #48, #29 (10A, revised by 13A; a follow-up reply corrects the
+  route claim), #17, #2/#37/#45, #5/#27, #19/#42, #22, #20, the
   clock wording (#0, #8, #9, #14, #23, #44), and the SOW/spec items.
 - No change: #43 (the ledger's 3,587 is the 2026-11-01 run, labeled
   "Earlier"); #39 (the guard it asks to test is unreachable in the recovery
@@ -550,6 +581,9 @@ the log-writer test race behind the failing coverage job is gone.
 - A bound computed from cached state (the reader's file size) must be
   re-read before it rejects anything on a live file; a test that grows the
   file under an open reader catches it.
+- A filesystem-order-dependent behavior needs a test over several
+  directory names: the local filesystem walked the direct route first, the
+  CI runner the symlink route, and one layout hid the defect.
 - A guard test must fail with only its guard removed; two fixtures here
   failed earlier for unrelated reasons and proved nothing.
 - A "treat unknown as covered" shortcut hid two different states (missing

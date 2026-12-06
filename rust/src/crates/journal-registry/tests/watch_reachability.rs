@@ -245,14 +245,16 @@ fn symlinked_directories_and_files_are_followed() {
     registry.watch_directory(root.to_str().unwrap()).unwrap();
 
     let linked = root.join("link").join("system.journal");
-    let mut paths = registered_paths(&registry);
-    paths.sort();
+    let paths = registered_paths(&registry);
     // `other.journal` is reached as `link/other.journal` and as the file
-    // symlink `file.journal`; the route whose last component is not a
-    // symlink is kept.
-    let mut want = vec![linked.clone(), root.join("link").join("other.journal")];
-    want.sort();
-    assert_eq!(paths, want);
+    // symlink `file.journal`; it is registered once, under either route.
+    assert_eq!(paths.len(), 2, "{paths:?}");
+    assert!(paths.contains(&linked), "{paths:?}");
+    assert!(
+        paths.contains(&root.join("link").join("other.journal"))
+            || paths.contains(&root.join("file.journal")),
+        "{paths:?}"
+    );
 
     let created = root.join("link").join("user-1000.journal");
     std::fs::write(target.join("user-1000.journal"), b"").unwrap();
@@ -396,48 +398,87 @@ fn deep_symlink_does_not_hide_shallow_directory() {
     }
     std::fs::create_dir_all(&deep).unwrap();
     for index in 0..8 {
-        symlink(root.join(format!("x{index}")), deep.join(format!("l{index}"))).unwrap();
+        symlink(
+            root.join(format!("x{index}")),
+            deep.join(format!("l{index}")),
+        )
+        .unwrap();
     }
     let (monitor, _events) = Monitor::new().unwrap();
     let registry = Registry::new(monitor);
     registry.watch_directory(root.to_str().unwrap()).unwrap();
     let paths = registered_paths(&registry);
     for journal in &shallow {
-        assert!(paths.contains(journal), "{journal:?} missing from {paths:?}");
+        assert!(
+            paths.contains(journal),
+            "{journal:?} missing from {paths:?}"
+        );
     }
 }
 
 /// A journal file reached through a symlink and directly is registered once,
-/// under the direct route, as systemd keys files by their resolved path
-/// (PR #31 review).
+/// as systemd keys files by their resolved path, and a removal or rename
+/// reported under either route unregisters it. Several directory names are
+/// used because the walk order, which picks the route, follows the
+/// filesystem's directory order (PR #31 review, decision 13).
 #[cfg(unix)]
 #[test]
 fn journal_file_reached_by_two_routes_is_registered_once() {
     use std::os::unix::fs::symlink;
 
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("root");
-    let real = root.join("real");
-    std::fs::create_dir_all(&real).unwrap();
-    let journal = real.join("system.journal");
-    std::fs::write(&journal, b"").unwrap();
-    symlink(&journal, root.join("alias.journal")).unwrap();
-    symlink(&real, root.join("link")).unwrap();
-    let (monitor, mut events) = Monitor::new().unwrap();
-    let registry = Registry::new(monitor);
-    registry.watch_directory(root.to_str().unwrap()).unwrap();
-    assert_eq!(registered_paths(&registry), vec![journal.clone()]);
+    let pairs = [
+        ("real", "link"),
+        ("a", "b"),
+        ("b", "a"),
+        ("m", "n"),
+        ("n", "m"),
+    ];
+    for (real_name, link_name) in pairs {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let real = root.join(real_name);
+        std::fs::create_dir_all(&real).unwrap();
+        let journal = real.join("system.journal");
+        std::fs::write(&journal, b"").unwrap();
+        symlink(&journal, root.join("alias.journal")).unwrap();
+        symlink(&real, root.join(link_name)).unwrap();
+        let (monitor, mut events) = Monitor::new().unwrap();
+        let registry = Registry::new(monitor);
+        registry.watch_directory(root.to_str().unwrap()).unwrap();
+        let resolved = |paths: &[PathBuf]| -> Vec<PathBuf> {
+            let mut real: Vec<PathBuf> = paths
+                .iter()
+                .filter_map(|path| std::fs::canonicalize(path).ok())
+                .collect();
+            real.sort();
+            real
+        };
+        let real_journal = std::fs::canonicalize(&journal).unwrap();
+        let paths = registered_paths(&registry);
+        assert_eq!(paths.len(), 1, "{real_name}/{link_name}: {paths:?}");
+        assert_eq!(resolved(&paths), vec![real_journal.clone()]);
 
-    let created = real.join("user-1000.journal");
-    std::fs::write(&created, b"").unwrap();
-    assert!(wait_until(&registry, &mut events, |paths| paths.len() == 2));
-    drain_for(&registry, &mut events, Duration::from_millis(300));
-    let paths = registered_paths(&registry);
-    assert_eq!(paths.len(), 2, "{paths:?}");
-    assert!(
-        paths
-            .iter()
-            .any(|path| std::fs::canonicalize(path).unwrap() == std::fs::canonicalize(&created).unwrap()),
-        "{paths:?}"
-    );
+        let created = real.join("user-1000.journal");
+        std::fs::write(&created, b"").unwrap();
+        assert!(wait_until(&registry, &mut events, |paths| paths.len() == 2));
+        std::fs::remove_file(root.join("alias.journal")).unwrap();
+        std::fs::remove_file(&journal).unwrap();
+        let archived = real.join(
+            "user-1000@0123456789abcdef0123456789abcdef-0000000000000001-0000000000000002.journal",
+        );
+        std::fs::rename(&created, &archived).unwrap();
+        assert!(
+            wait_until(&registry, &mut events, |paths| paths.len() == 1
+                && paths[0].file_name() == archived.file_name()),
+            "{real_name}/{link_name}: {:?}",
+            registered_paths(&registry)
+        );
+        drain_for(&registry, &mut events, Duration::from_millis(300));
+        let paths = registered_paths(&registry);
+        assert_eq!(paths.len(), 1, "{real_name}/{link_name}: {paths:?}");
+        assert_eq!(
+            resolved(&paths),
+            vec![std::fs::canonicalize(&archived).unwrap()]
+        );
+    }
 }

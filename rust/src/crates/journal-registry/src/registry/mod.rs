@@ -34,6 +34,10 @@ pub use monitor::Monitor;
 struct Repository {
     base: BaseRepository,
     file_metadata: HashMap<File, FileInfo>,
+    /// Registered file by resolved path. A file reachable by several routes
+    /// is registered under the first one found, while notify may report it
+    /// under another, so events are matched through this map.
+    routes: HashMap<PathBuf, File>,
 }
 
 impl Repository {
@@ -42,6 +46,7 @@ impl Repository {
         Self {
             base: BaseRepository::default(),
             file_metadata: HashMap::default(),
+            routes: HashMap::default(),
         }
     }
 
@@ -53,6 +58,9 @@ impl Repository {
         };
 
         self.base.insert(file.clone())?;
+        if let Ok(real) = std::fs::canonicalize(file.as_path()) {
+            self.routes.insert(real, file.clone());
+        }
         self.file_metadata.insert(file, file_info);
 
         Ok(())
@@ -62,27 +70,38 @@ impl Repository {
     fn remove(&mut self, file: &File) -> Result<()> {
         self.base.remove(file)?;
         self.file_metadata.remove(file);
+        self.routes.retain(|_, registered| registered != file);
         Ok(())
     }
 
     /// Whether a registered file other than `path` resolves to `real`: the
-    /// same journal file reached by another route. Files are keyed by the
-    /// route they were found by, so candidates are narrowed by file name
-    /// before resolving them.
+    /// same journal file reached by another route.
     fn has_alias(&self, path: &Path, real: &Path) -> bool {
-        let name = path.file_name();
-        self.file_metadata.keys().any(|file| {
-            let other = file.as_path();
-            other != path
-                && other.file_name() == name
-                && std::fs::canonicalize(other).is_ok_and(|resolved| resolved == real)
-        })
+        self.routes
+            .get(real)
+            .is_some_and(|registered| registered.as_path() != path)
+    }
+
+    /// The registered file an event for `path` refers to: the file itself,
+    /// or the route it was registered under. The file may be gone already,
+    /// so its directory is resolved instead of the file.
+    fn registered_route(&self, path: &Path) -> Option<File> {
+        let file = File::from_path(path)?;
+        if self.file_metadata.contains_key(&file) {
+            return Some(file);
+        }
+        let real = std::fs::canonicalize(path.parent()?)
+            .ok()?
+            .join(path.file_name()?);
+        self.routes.get(&real).cloned()
     }
 
     /// Keep only the files for which `keep` returns true
     fn retain_files(&mut self, mut keep: impl FnMut(&File) -> bool) {
         self.base.retain_files(&mut keep);
         self.file_metadata.retain(|file, _| keep(file));
+        let registered = &self.file_metadata;
+        self.routes.retain(|_, file| registered.contains_key(file));
     }
 
     /// Find files in a time range
@@ -457,7 +476,10 @@ impl RegistryInner {
             if self.armed_directories.contains(&dir) {
                 let armed = self.armed_directories.clone();
                 if let Err(e) = self.rebuild(&armed) {
-                    error!("failed to re-arm notify watches after {} was recreated: {}", dir, e);
+                    error!(
+                        "failed to re-arm notify watches after {} was recreated: {}",
+                        dir, e
+                    );
                 }
                 for other in self.armed_directories.clone() {
                     self.reconcile_logged(&other);
@@ -685,8 +707,8 @@ impl Registry {
 
     /// One journal file is registered once, whichever route reports it.
     fn is_alias(inner: &RegistryInner, path: &Path) -> bool {
-        let alias = std::fs::canonicalize(path)
-            .is_ok_and(|real| inner.repository.has_alias(path, &real));
+        let alias =
+            std::fs::canonicalize(path).is_ok_and(|real| inner.repository.has_alias(path, &real));
         if alias {
             trace!("{:?} is already registered by another route", path);
         }
@@ -695,8 +717,11 @@ impl Registry {
 
     fn remove_event_path(inner: &mut RegistryInner, path: &Path) {
         trace!("removing file from repository: {:?}", path);
-        let Some(file) = File::from_path(path) else {
+        if File::from_path(path).is_none() {
             warn!("path is not a valid journal file: {:?}", path);
+            return;
+        }
+        let Some(file) = inner.repository.registered_route(path) else {
             return;
         };
         if let Err(e) = inner.repository.remove(&file) {
@@ -715,7 +740,7 @@ impl Registry {
     }
 
     fn remove_renamed_old_path(inner: &mut RegistryInner, old_path: &Path) {
-        let Some(old_file) = File::from_path(old_path) else {
+        let Some(old_file) = inner.repository.registered_route(old_path) else {
             return;
         };
         info!("removing old file: {:?}", old_file.path());
