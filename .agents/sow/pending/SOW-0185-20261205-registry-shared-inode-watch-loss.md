@@ -69,6 +69,8 @@ Unknowns:
   the target from being reported.
 - A watched directory with one unreadable subdirectory still reports new
   files in its readable subdirectories, shown by a test.
+- A journal file renamed out of the watched tree is unregistered, by the
+  next rescan at the latest, shown by a test.
 - The product spec no longer needs the limit notes.
 
 ## Analysis
@@ -143,9 +145,13 @@ Open-source reference evidence:
 Open decisions:
 
 - Fix choice for shared inodes:
-  1. Detect paths sharing an inode and re-arm the registry after any notify
-     removal of one of them. Cost: an inode map kept in sync with every
-     watch change. Risk: covers only this cause of watch loss.
+  1. Detect paths sharing an inode and re-arm the registry when one of
+     them is removed. notify gives no signal for its own watch removal, so
+     the registry must infer it: on each removal event, look the removed
+     path up in an inode map of watched paths, and re-arm when it shares an
+     inode with another watched path. Cost: an inode map kept in sync with
+     every watch change, and a lookup per removal event. Risk: covers only
+     this cause of watch loss.
   2. Add a periodic full rescan of watched trees as a safety net (Netdata:
      every 5 minutes). Cost: one scan per period per watched tree. Risk:
      changes are seen up to one period late; it also covers the move-out

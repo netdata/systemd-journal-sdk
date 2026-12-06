@@ -75,16 +75,24 @@ impl Repository {
     }
 
     /// Whether `path` is another route to a registered journal file. The
-    /// registered route is resolved again, because a symlink on it may have
-    /// been retargeted since it was recorded.
+    /// registered routes are resolved again, because a symlink on them may
+    /// have been retargeted since they were recorded: a route recorded under
+    /// another target can now lead to `path`. Only routes that differ from
+    /// their recorded resolution can have moved, so only those are rechecked.
     fn is_alias(&self, path: &Path) -> bool {
         let Ok(real) = std::fs::canonicalize(path) else {
             return false;
         };
-        let alias = self.routes.get(&real).is_some_and(|registered| {
+        let leads_here = |registered: &File| {
             registered.as_path() != path
                 && std::fs::canonicalize(registered.as_path()).is_ok_and(|now| now == real)
-        });
+        };
+        let alias = self.routes.get(&real).is_some_and(leads_here)
+            || self.routes.iter().any(|(recorded, registered)| {
+                *recorded != real
+                    && recorded.as_path() != registered.as_path()
+                    && leads_here(registered)
+            });
         if alias {
             trace!("{:?} is already registered by another route", path);
         }
@@ -941,6 +949,7 @@ mod tests {
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink(&b, &link).unwrap();
         assert!(!repository.is_alias(&a.join("system.journal")));
+        assert!(repository.is_alias(&b.join("system.journal")));
     }
 
     /// A removal reported under an unregistered route does not drop the

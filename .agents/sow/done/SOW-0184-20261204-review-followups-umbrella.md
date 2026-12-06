@@ -413,6 +413,11 @@ Failure handling:
     removal and rename rules as implemented, with move-out renames tracked
     by SOW-0185. SOW-0185 gained option trade-offs, pinned citations and its
     decision record; SOW-0178 records the X6 reversal under its decisions.
+- Fourth bot round on 89052f2 (3 threads, 2026-12-06): alias checks also
+  recheck registered routes that went through a symlink, because a route
+  recorded under one target can be retargeted to lead to a new file (the
+  route map key is the old target). SOW-0185 gained a move-out rename
+  acceptance criterion and names the signal its re-arm option would use.
 - Chunk 7: regression notes in SOW-0045, 0123, 0156, 0174, 0176, 0178;
   SOW-0182/0183 template repairs (SOW-0182 facts also cover files without a
   tail hint, its gate is blocked on the Go analysis rather than a
@@ -455,7 +460,9 @@ Acceptance criteria evidence:
   two-route test (file-symlink route kept), `deleting_registered_symlink_route_keeps_surviving_route`,
   `rescan_by_another_route_keeps_indexed_time_range`, unit
   `retargeted_route_is_not_an_alias` and
-  `removal_under_other_route_keeps_existing_file`. The renamed-alias event
+  `removal_under_other_route_keeps_existing_file`; in the fourth round the
+  retargeted test's new assertion (the retargeted route now aliases its new
+  target) fails with the symlinked-route recheck disabled. The renamed-alias event
   assertion (a symlink with another name created later) was fixed in
   4a57878 and has no separate fail-before run. Guards that pass either
   way: Rust `filtered_previous_from_past_end_recovers_damaged_tail` (#34: a
@@ -524,8 +531,11 @@ Reviewer findings:
      the whole watch, as the Netdata plugin skips it; documented in
      `scan_journal_files`.
   7. PR #31 round: alias checks look up the file's resolved path in the
-     registry's route map, so their cost does not grow with the number of
-     registered files; scans resolve each journal file once.
+     registry's route map; only routes that went through a symlink are
+     resolved again, so for files registered under their real paths the
+     cost does not grow with the number of registered files. Alias checks
+     run only for files not yet registered. Scans resolve each journal file
+     once.
 - External reviewers were not used.
 
 Same-failure scan:
