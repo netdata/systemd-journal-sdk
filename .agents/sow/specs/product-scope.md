@@ -127,13 +127,25 @@ does not claim that a particular version has been published.
   (`netdata/netdata @ c2f7f7a695`
   `src/collectors/systemd-journal.plugin/systemd-journal-files.c:643-707`):
   each directory is scanned once by its resolved path, ten levels deep at
-  most; files keep the path they were reached by. A directory reached only
-  through `..` or below that depth keeps its own notify watch. A watched
-  directory that no longer exists is dropped with its files, as systemd frees
-  a deleted journal directory; a `..` path is dropped only when its own
-  removal is reported. Any notify watch removal rebuilds the watcher, because
-  notify drops nested watches by path prefix and inotify shares one watch per
-  inode.
+  most, and the first route to reach a directory wins, as in Netdata. A
+  journal file reached by more than one route is registered once, as systemd
+  keys files by their resolved path
+  (`systemd/systemd @ v262` `src/libsystemd/sd-journal/sd-journal.c:1650-1656`).
+  A scan keeps the route with no symlink in it when there is one, otherwise
+  the first of a route whose last component is not a symlink, the
+  shallowest, the lexically smallest; a file event for another route of an
+  already registered file is ignored, so the earlier route stays. A directory reached only through `..` or below that depth keeps
+  its own notify watch. A watched directory that no longer exists is dropped
+  with its files, as systemd frees a deleted journal directory; a `..` path
+  is dropped only when its own removal is reported, and one recreated before
+  its removal is handled is re-armed. A rescan keeps files under a
+  subdirectory it cannot read. Every watch removal the registry makes
+  rebuilds the watcher, because notify drops nested watches by path prefix
+  and inotify shares one watch per inode. Known limits: notify removes a
+  watch on its own when a symlinked directory inside a recursive watch is
+  deleted, which also disarms a separately watched target sharing its inode
+  (tracked by SOW-0185); and notify's recursive watch fails as a whole when a
+  subdirectory cannot be read, so such a directory cannot be (re)armed.
 - Core journal readers and writers are file-format implementations only. They
   must not execute external programs, probe host identity, read host identity
   files or registries, or enforce writer locks by default.
@@ -443,10 +455,12 @@ Current shared writer layout contract:
   through recovery and rotation. The effective boot also supplies ENTRY
   metadata and the indexed `_BOOT_ID` field.
   The realtime clamp floor comes from the persisted chain tail when one
-  exists: the newest chain file with entries and a valid tail realtime
-  (empty files, such as journald-rotated ones that copy the previous tail
-  seqnum with zero clocks, supply only sequence identity; SOW-0184);
-  otherwise from the optional fresh-chain seed (Rust
+  exists: the tail realtime of the newest chain file with entries (empty
+  files, such as journald-rotated ones that copy the previous tail seqnum
+  with zero clocks, supply only sequence identity; SOW-0184). A tail realtime
+  outside systemd's range is no floor, and older files are not consulted,
+  because the boot ID and monotonic floor come from the same file. Otherwise
+  the floor comes from the optional fresh-chain seed (Rust
   `Config::fresh_realtime_seed_usec`, Go `LogConfig.FreshRealtimeSeedUsec`,
   SOW-0123). Unset, a fresh Rust chain starts at wall-clock time, so past
   caller realtime is clamped forward, while a fresh Go chain starts at zero.
@@ -998,9 +1012,10 @@ Accepted reader API layers:
   remains a separate cursor test. IDs normalize to 32 hexadecimal digits.
   This extension adds no persistent reader fields or changes to Netdata paths.
 - Live position contract (SOW-0045, SOW-0184), Go and Rust file, directory
-  and facade readers: next/previous match stock libsystemd after live
-  appends, with or without matches (Go `Step`/`StepBack` apply matches,
-  `Next`/`Previous` do not). Head and an explicit tail are locations without a current
+  and facade readers: the moves that apply matches (Go `Step`/`StepBack`,
+  Rust and facade next/previous) match stock libsystemd after live appends,
+  with or without matches; Go's raw `Next`/`Previous` helpers do not apply
+  matches. Head and an explicit tail are locations without a current
   entry: previous at the head and next at the tail return nothing, previous at
   the tail returns the newest entry. A failed move keeps the last returned
   entry as the location, so a later move continues from it into appended rows,

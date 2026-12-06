@@ -543,8 +543,10 @@ with a copied seqnum next to a populated one.
 
 Implemented in SOW-0184: sequence identity still counts every file; clocks
 come from the newest file with entries, tie-broken by head realtime in both
-languages (Go `scanChainState`, Rust `tail_state`). The docs and spec say
-"the newest chain file with entries and a valid tail realtime". The
+languages (Go `scanChainState`, Rust `tail_state`). A zero or out-of-range
+tail realtime in that file is no floor, and the seed (Rust: else wall-clock
+time) applies; older files are not consulted, because the boot ID and
+monotonic floor come from the same file (SOW-0184 decision 8A). The
 Execution Log above is left as written; this note supersedes its "tail"
 wording.
 
@@ -554,3 +556,19 @@ Go `TestChainClockComesFromFileWithEntries` fails without the fix on both a
 seqnum tie and a newer empty file; Rust `chain_clock_comes_from_file_with_entries`
 fails without it on the newer empty file (Rust already tie-broke). Both fresh-seed
 tests now assert the empty file. Log-writer suites pass.
+
+- Same-failure scan: the only other chain-state scan per language is the
+  sequence-identity scan, which must keep counting empty files; both
+  languages read tail state through one helper each (Go `scanChainState`,
+  Rust `tail_state_of`).
+- Sensitive data: none.
+- Artifacts: `docs/Go-API.md`, `docs/Rust-API.md`,
+  `docs/Options-Reference.md` and `.agents/sow/specs/product-scope.md` state
+  the clock source and the out-of-range rule; no skill or `AGENTS.md`
+  change.
+
+### Lifecycle
+
+Reopened for this regression and completed again in the same change
+(SOW-0184, PR #31); the fix shipped with it, so the SOW stays completed in
+`done/`.

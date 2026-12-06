@@ -781,6 +781,9 @@ pub struct DataObject<B: ByteSlice> {
 const MAX_UNCOMPRESSED_DATA_OBJECT_SIZE: usize = 768 * 1024 * 1024;
 const DECOMPRESSION_READ_CHUNK_SIZE: usize = 8 * 1024;
 const MIN_DECOMPRESSION_RESERVE_SIZE: usize = 64 * 1024;
+/// No lz4 block decodes to more than 255 times its size (see journal-core's
+/// `LZ4_MAX_EXPANSION`; this legacy crate does not depend on journal-core).
+const LZ4_MAX_EXPANSION: usize = 255;
 
 fn read_limited_to_end<R: std::io::Read>(reader: R, buf: &mut Vec<u8>) -> Result<usize> {
     read_limited_to_end_with_cap(reader, buf, MAX_UNCOMPRESSED_DATA_OBJECT_SIZE)
@@ -867,10 +870,10 @@ fn lz4_uncompressed_size(payload: &[u8]) -> Result<usize> {
         .map_err(|_| JournalError::DecompressorError)?;
     let uncompressed_size = usize::try_from(u64::from_le_bytes(size_bytes))
         .map_err(|_| JournalError::DecompressorError)?;
-    // An lz4 block decodes to at most 255 times its size, so a larger prefix
-    // is forged; reject it before allocating, as journal-core does.
+    // A larger prefix is forged; reject it before allocating, as journal-core
+    // does.
     if uncompressed_size > MAX_UNCOMPRESSED_DATA_OBJECT_SIZE
-        || uncompressed_size > (payload.len() - 8).saturating_mul(255)
+        || uncompressed_size > (payload.len() - 8).saturating_mul(LZ4_MAX_EXPANSION)
     {
         return Err(JournalError::DecompressorError);
     }

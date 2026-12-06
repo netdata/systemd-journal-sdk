@@ -106,7 +106,10 @@ func TestChainClockComesFromFileWithEntries(t *testing.T) {
 				binary.LittleEndian.PutUint64(empty[at:at+8], 0)
 			}
 			copy(empty[56:72], make([]byte, 16)) // tail boot ID
-			seqnumID, _ := readJournalHeader(paths[0])
+			seqnumID, err := readJournalHeader(paths[0])
+			if err != nil {
+				t.Fatal(err)
+			}
 			name := fmt.Sprintf("system@%s-%016x-%016x.journal", seqnumID.seqnumID.String(), 0, 0)
 			if err := os.WriteFile(filepath.Join(machineDir, name), empty, 0o644); err != nil {
 				t.Fatal(err)
@@ -134,8 +137,14 @@ func TestChainClockComesFromFileWithEntries(t *testing.T) {
 			if ok, err := reader.StepBack(); !ok || err != nil {
 				t.Fatalf("previous=%v,%v", ok, err)
 			}
-			got, _ := reader.GetRealtimeUsec()
-			cursor, _ := reader.GetCursor()
+			got, err := reader.GetRealtimeUsec()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cursor, err := reader.GetCursor()
+			if err != nil {
+				t.Fatal(err)
+			}
 			wantSeqnum := fmt.Sprintf(";i=%x;", tailSeqnum+bump+1)
 			if got != realtime+1 || !strings.Contains(cursor, wantSeqnum) {
 				t.Fatalf("new row realtime=%d cursor=%s; want %d and %s", got, cursor, realtime+1, wantSeqnum)

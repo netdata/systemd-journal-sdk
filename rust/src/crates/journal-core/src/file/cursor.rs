@@ -89,11 +89,7 @@ impl JournalCursor {
             }
             return Ok(true);
         }
-        let result = self.step_inner(journal_file, direction);
-        if matches!(result, Ok(true)) {
-            return Ok(true);
-        }
-        let result = self.step_recovery(journal_file, direction, result);
+        let result = self.step_recovering(journal_file, direction);
         if !matches!(result, Ok(true)) {
             self.past_end = past_end;
             self.past_end_refilter = refilter;
@@ -126,7 +122,7 @@ impl JournalCursor {
         journal_file: &JournalFile<M>,
         parked: Location,
     ) -> Result<bool> {
-        let before = if self.step_inner(journal_file, Direction::Backward)? {
+        let before = if self.step_recovering(journal_file, Direction::Backward)? {
             Some(self.location)
         } else {
             self.set_location(Location::Head);
@@ -134,7 +130,7 @@ impl JournalCursor {
         };
         // The parked entry itself wins if it matches: it is the first match
         // after `before`.
-        if self.step_inner(journal_file, Direction::Forward)? && self.location == parked {
+        if self.step_recovering(journal_file, Direction::Forward)? && self.location == parked {
             return Ok(true);
         }
         match before {
@@ -169,6 +165,21 @@ impl JournalCursor {
             self.set_location(Location::Head);
         }
         Ok(())
+    }
+
+    /// One move, with the damaged-tail recovery and single retry every
+    /// movement path shares.
+    #[inline]
+    fn step_recovering<M: MemoryMap>(
+        &mut self,
+        journal_file: &JournalFile<M>,
+        direction: Direction,
+    ) -> Result<bool> {
+        let result = self.step_inner(journal_file, direction);
+        if matches!(result, Ok(true)) {
+            return Ok(true);
+        }
+        self.step_recovery(journal_file, direction, result)
     }
 
     #[cold]

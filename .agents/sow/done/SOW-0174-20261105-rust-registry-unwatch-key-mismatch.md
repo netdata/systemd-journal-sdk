@@ -486,6 +486,12 @@ No test removed a watched directory on disk between registry calls.
   at head.
 - Validation: Rust workspace and Go suites pass.
 
+### Lifecycle
+
+Reopened for this regression and completed again in the same change
+(SOW-0184, PR #31); the fix shipped with it, so the SOW stays completed in
+`done/`.
+
 ## Regression - 2026-12-04
 
 ### What Broke
@@ -539,3 +545,9 @@ Implemented in SOW-0184 (decisions 4B and 5B):
   `unwatch_parent_after_watched_child_vanished_succeeds` replaces the test
   that expected the failure. All seven fail with the source change reverted
   and pass with it; the registry suite passed five consecutive runs.
+
+### Lifecycle
+
+Reopened for this regression and completed again in the same change
+(SOW-0184, PR #31); the fix shipped with it, so the SOW stays completed in
+`done/`.

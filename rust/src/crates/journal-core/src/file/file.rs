@@ -734,6 +734,11 @@ impl<M: MemoryMap> JournalFile<M> {
         Ok(self.window_manager.borrow_mut_checked()?.stats().file_size)
     }
 
+    /// The reader's extent re-read from the file (live mode) or its snapshot.
+    pub(crate) fn reader_extent(&self) -> Result<u64> {
+        self.window_manager.borrow_mut_checked()?.reader_extent()
+    }
+
     pub fn hash(&self, data: &[u8]) -> u64 {
         self.hash_parts(PayloadParts::raw(data))
     }

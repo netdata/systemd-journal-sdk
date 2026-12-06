@@ -121,7 +121,11 @@ Open-source reference evidence:
 
 Open decisions:
 
-- The API shape above; present options at activation.
+- The API shape above, decided by the user at activation. Candidate shapes:
+  1. A parameter on the core normalizer (`normalize_journal_max_file_size`)
+     that selects the derived behavior at 0.
+  2. A separate core function for the derived behavior at 0, leaving the
+     core normalizer unchanged.
 
 ## Implications And Decisions
 

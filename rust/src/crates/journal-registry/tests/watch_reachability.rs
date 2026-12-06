@@ -220,8 +220,9 @@ fn parent_unwatch_keeps_dotdot_child_armed() {
 }
 
 /// Symlinked journal directories and files are followed, as the Netdata
-/// plugin does; files keep the path they were reached by, and new files in a
-/// linked directory are reported under the same path.
+/// plugin does; files keep the path they were reached by, a file reached by
+/// two routes is registered once, and new files in a linked directory are
+/// reported under the same path.
 #[cfg(unix)]
 #[test]
 fn symlinked_directories_and_files_are_followed() {
@@ -244,9 +245,14 @@ fn symlinked_directories_and_files_are_followed() {
     registry.watch_directory(root.to_str().unwrap()).unwrap();
 
     let linked = root.join("link").join("system.journal");
-    let paths = registered_paths(&registry);
-    assert!(paths.contains(&linked), "{paths:?}");
-    assert!(paths.contains(&root.join("file.journal")), "{paths:?}");
+    let mut paths = registered_paths(&registry);
+    paths.sort();
+    // `other.journal` is reached as `link/other.journal` and as the file
+    // symlink `file.journal`; the route whose last component is not a
+    // symlink is kept.
+    let mut want = vec![linked.clone(), root.join("link").join("other.journal")];
+    want.sort();
+    assert_eq!(paths, want);
 
     let created = root.join("link").join("user-1000.journal");
     std::fs::write(target.join("user-1000.journal"), b"").unwrap();
@@ -300,4 +306,138 @@ fn vanished_armed_directory_can_be_watched_again() {
     let journal = c.join("user-1000.journal");
     std::fs::write(&journal, b"").unwrap();
     assert!(wait_until(&registry, &mut events, |paths| paths.contains(&journal)));
+}
+
+/// Applies queued events for `window`, so a removal reported meanwhile is
+/// handled before the test goes on.
+fn drain_for(
+    registry: &Registry,
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<notify::Event>,
+    window: Duration,
+) {
+    let deadline = Instant::now() + window;
+    while Instant::now() < deadline {
+        match events.try_recv() {
+            Ok(event) => registry.process_event(event).unwrap(),
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+/// A separately armed directory deleted and recreated before its removal is
+/// handled is a new inode with no watch; the registry re-arms it (PR #31
+/// review).
+#[test]
+fn recreated_armed_directory_keeps_receiving_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = dir.path().join("c");
+    std::fs::create_dir(&c).unwrap();
+    let (monitor, mut events) = Monitor::new().unwrap();
+    let registry = Registry::new(monitor);
+    registry.watch_directory(c.to_str().unwrap()).unwrap();
+    std::fs::remove_dir_all(&c).unwrap();
+    std::fs::create_dir(&c).unwrap();
+    drain_for(&registry, &mut events, Duration::from_millis(500));
+
+    let journal = c.join("system.journal");
+    std::fs::write(&journal, b"").unwrap();
+    assert!(wait_until(&registry, &mut events, |paths| paths.contains(&journal)));
+}
+
+/// Dropping a vanished watched path that shares its inode with another
+/// watched path (a symlink and its target) rebuilds the watcher instead of
+/// removing the shared kernel watch (PR #31 review).
+#[cfg(unix)]
+#[test]
+fn dropping_vanished_symlink_watch_keeps_its_target_armed() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target");
+    let link = dir.path().join("link");
+    let other = dir.path().join("other");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    symlink(&target, &link).unwrap();
+    let (monitor, mut events) = Monitor::new().unwrap();
+    let registry = Registry::new(monitor);
+    registry.watch_directory(target.to_str().unwrap()).unwrap();
+    registry.watch_directory(link.to_str().unwrap()).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    // Any watch call drops vanished directories first.
+    registry.watch_directory(other.to_str().unwrap()).unwrap();
+
+    let journal = target.join("system.journal");
+    std::fs::write(&journal, b"").unwrap();
+    assert!(wait_until(&registry, &mut events, |paths| paths.contains(&journal)));
+}
+
+/// A symlink met at the depth limit is not descended, so it must not hide
+/// the shallow directory it points to from the scan (PR #31 review).
+#[cfg(unix)]
+#[test]
+fn deep_symlink_does_not_hide_shallow_directory() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    let mut shallow = Vec::new();
+    for index in 0..8 {
+        let target = root.join(format!("x{index}"));
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("system.journal"), b"").unwrap();
+        shallow.push(target.join("system.journal"));
+    }
+    // Created after the targets, so directory order differs between them on
+    // common filesystems; eight targets make an early deep visit likely.
+    let mut deep = root.clone();
+    for level in 1..=10 {
+        deep.push(format!("d{level}"));
+    }
+    std::fs::create_dir_all(&deep).unwrap();
+    for index in 0..8 {
+        symlink(root.join(format!("x{index}")), deep.join(format!("l{index}"))).unwrap();
+    }
+    let (monitor, _events) = Monitor::new().unwrap();
+    let registry = Registry::new(monitor);
+    registry.watch_directory(root.to_str().unwrap()).unwrap();
+    let paths = registered_paths(&registry);
+    for journal in &shallow {
+        assert!(paths.contains(journal), "{journal:?} missing from {paths:?}");
+    }
+}
+
+/// A journal file reached through a symlink and directly is registered once,
+/// under the direct route, as systemd keys files by their resolved path
+/// (PR #31 review).
+#[cfg(unix)]
+#[test]
+fn journal_file_reached_by_two_routes_is_registered_once() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    let real = root.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let journal = real.join("system.journal");
+    std::fs::write(&journal, b"").unwrap();
+    symlink(&journal, root.join("alias.journal")).unwrap();
+    symlink(&real, root.join("link")).unwrap();
+    let (monitor, mut events) = Monitor::new().unwrap();
+    let registry = Registry::new(monitor);
+    registry.watch_directory(root.to_str().unwrap()).unwrap();
+    assert_eq!(registered_paths(&registry), vec![journal.clone()]);
+
+    let created = real.join("user-1000.journal");
+    std::fs::write(&created, b"").unwrap();
+    assert!(wait_until(&registry, &mut events, |paths| paths.len() == 2));
+    drain_for(&registry, &mut events, Duration::from_millis(300));
+    let paths = registered_paths(&registry);
+    assert_eq!(paths.len(), 2, "{paths:?}");
+    assert!(
+        paths
+            .iter()
+            .any(|path| std::fs::canonicalize(path).unwrap() == std::fs::canonicalize(&created).unwrap()),
+        "{paths:?}"
+    );
 }

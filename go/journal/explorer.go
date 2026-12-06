@@ -1183,7 +1183,7 @@ func (r *Reader) visitDataEntryOffsets(header dataHeader, visit func(uint64) err
 		if err != nil {
 			return err
 		}
-		if visited += uint64(len(chunkOffsets)); visited > limit || arrayLinkOverlaps(offset, arrayHeader) {
+		if visited += uint64(len(chunkOffsets)); visited > limit {
 			return errCorruptObject
 		}
 		for _, entryOffset := range chunkOffsets {
@@ -1192,14 +1192,8 @@ func (r *Reader) visitDataEntryOffsets(header dataHeader, visit func(uint64) err
 			}
 		}
 		remaining -= used
-		if remaining > 0 && arrayHeader.nextArrayOffset != 0 {
-			if arrayHeader.nextArrayOffset <= highest {
-				if err := rejectArrayRevisit(r, header.entryArrayOffset, offset, arrayHeader.nextArrayOffset, errCorruptObject); err != nil {
-					return err
-				}
-			} else {
-				highest = arrayHeader.nextArrayOffset
-			}
+		if highest, err = followArrayLink(r, header.entryArrayOffset, offset, arrayHeader, highest, remaining); err != nil {
+			return err
 		}
 		offset = arrayHeader.nextArrayOffset
 	}

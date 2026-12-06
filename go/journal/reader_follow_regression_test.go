@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"testing"
 )
@@ -298,6 +299,15 @@ func openPastEndReaders(t *testing.T, root, path string) map[string]pastEndReade
 		realtime:     func() (uint64, error) { return SdJournalGetRealtimeUsec(j) },
 		close:        func() { _ = j.Close() },
 		seekRealtime: func(usec uint64) error { return SdJournalSeekRealtimeUsec(j, usec) },
+	}
+	// Callers use one reader; the others are closed with the test. Each
+	// close runs once, whoever calls it first.
+	for name, reader := range readers {
+		var once sync.Once
+		closeReader := reader.close
+		reader.close = func() { once.Do(closeReader) }
+		readers[name] = reader
+		t.Cleanup(reader.close)
 	}
 	return readers
 }

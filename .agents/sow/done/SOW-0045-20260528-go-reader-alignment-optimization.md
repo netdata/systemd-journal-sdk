@@ -1222,3 +1222,9 @@ reverted (sequential order: got seqnum 7, want 6, in both languages; Go
 end-of-data refresh: 3 refreshes, want 0). The Rust refiltered-step error
 restore has no fault-injection seam and is covered by review only. Full Go
 (CGO on and off) and Rust suites pass.
+
+### Lifecycle
+
+Reopened for this regression and completed again in the same change
+(SOW-0184, PR #31); the fix shipped with it, so the SOW stays completed in
+`done/`.

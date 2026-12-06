@@ -4,7 +4,7 @@
 
 Status: completed
 
-Sub-state: implemented and validated 2026-12-04; ships as one pull request.
+Sub-state: reopened 2026-12-05 for the PR #31 review round (decisions 8-12 below) and completed again 2026-12-06; ships as one pull request.
 
 ## Requirements
 
@@ -78,6 +78,8 @@ Readers (owner SOW-0045):
   order, so appends to several live files can come back out of order.
 - G. Go backward realtime seek misses live appends.
 - H. `product-scope.md` past-end/follow wording (four points).
+- H3. Go end-of-data steps re-walk the entry arrays without first checking
+  the header for a changed population (decision 6).
 - I. Go past-end refresh-failure test does not assert `EIO`.
 - J. Rust position test reuses seqnum 4 for a fixture row.
 
@@ -230,6 +232,39 @@ All decided by the user on 2026-12-04.
 7. Process: **A**. One umbrella SOW; the owning done SOWs get dated
    regression notes pointing here.
 
+Decided by the user on 2026-12-05, after the PR #31 bot review (49 threads,
+each verified against the code; systemd v262 and the Netdata plugin at
+`netdata/netdata @ 97c551f829` read for each fork):
+
+8. Chain clock wording: **A, change the docs to match the code**. Both
+   languages take the clock (realtime, monotonic, boot ID) from the newest
+   chain file with entries; an out-of-range tail realtime there leaves the
+   seed (Rust: seed, else wall clock). No older file is consulted. Filtering
+   on realtime during selection would take monotonic from an older file.
+   systemd takes no floor from files at all and disposes a file whose tail
+   clocks are invalid (`systemd/systemd @ v262`
+   `src/libsystemd/sd-journal/journal-file.c:667`,
+   `src/shared/journal-file-util.c:514,544`).
+9. Backward ENTRY_ARRAY links: **A, add the mirror overlap check** in Go and
+   Rust and keep SOW-0159's tolerance of acyclic backward links
+   (`SOW-0159…md:2979`). systemd rejects every backward link
+   (`journal-file.c:1080`), so no file systemd reads is affected.
+10. A journal file reached through a symlink and directly: **A, one entry
+    keyed by the resolved path**, preferring the non-symlink route. systemd
+    keys files by the resolved path (`src/libsystemd/sd-journal/sd-journal.c:1650-1656,1671`);
+    the Netdata plugin keys by the found path and would return duplicate
+    rows (`systemd-journal-files.c:697-700,794`).
+11. Scan route: **A, Netdata parity**. Fix the depth-limit visited bug (a
+    directory at depth 11 is yielded but not descended, so it must not be
+    marked visited, as Netdata checks depth before marking,
+    `systemd-journal-files.c:645,660`); a directory first reached by a deeper
+    route keeps first-visit-wins, as in Netdata.
+12. A notify-initiated removal that disarms another watch sharing the inode:
+    **A, track in pending SOW-0185** and state the limit in the spec. Neither
+    systemd (ignores the second path, `sd-journal.c:2095-2099`) nor the
+    Netdata plugin (5-minute full rescan, `systemd-internals.h:18`) solves it
+    in the watcher itself.
+
 ## Plan
 
 See Implementation plan.
@@ -310,6 +345,31 @@ Failure handling:
   `vanished_armed_directory_can_be_watched_again` passes with and without
   this change (notify re-arms either way), so it is a guard, not a
   fail-before test.
+
+### 2026-12-05 / 2026-12-06 - PR #31 review round
+
+- 49 bot threads (44 cubic, 5 CodeRabbit), each verified against the code
+  by read-only helpers; systemd v262 and the Netdata plugin read for every
+  design fork; decisions 8-12 recorded before code.
+- Readers: Rust `CollectLimit` re-reads a live file's extent before
+  rejecting a chain (#46, a regression from X8: a long-lived reader could
+  reject a valid grown file); `Cursor::collect_offsets` counts the current
+  array; backward links whose target extends over the current array are
+  rejected in Go and Rust (9A); the Rust recovery walks gained the overlap
+  check Go had; the filtered past-end backward probes use the recovering
+  step (#34); Go checks links in one helper, `followArrayLink`, only when
+  the walk follows them, and in the lazy `appendNode` walk.
+- Registry: dropping a vanished armed directory rebuilds the watcher; a
+  watched directory recreated before its removal is handled is re-armed or
+  rescanned; directories at the depth limit no longer claim a visit (11A);
+  journal files are deduplicated by resolved path in the scan, on events
+  and across watched roots (10A); a rescan keeps files under unreadable
+  subdirectories and nested uninspectable watched directories.
+- Docs, spec and SOW-0123 state the clock rule the code implements (8A);
+  done-SOW regression notes record the reopen/complete lifecycle; SOW-0178
+  records that X6 reversed its 2026-11-25 `jf` decision; SOW-0185 tracks the
+  notify limits (12A, plus the unreadable-subdirectory limit found while
+  testing).
 - Chunk 7: regression notes in SOW-0045, 0123, 0156, 0174, 0176, 0178;
   SOW-0182/0183 template repairs (SOW-0182 facts also cover files without a
   tail hint, its gate is blocked on the Go analysis rather than a
@@ -322,16 +382,36 @@ Acceptance criteria evidence:
 
 - Every inventory item is implemented with a test, or recorded without one
   where no test can show it (D, W3, R6, X11; see Follow-up mapping).
-- Fail-before evidence (each fails with its fix reverted, passes with it):
+- Fail-before evidence (each fails with its fix reverted and passes with it,
+  except the guards named after the list):
   A/B (Go directory and facade, Rust directory), C (Rust `FileReader`
   previous returned none), E (refresh failure: got 3, want 2), G (file,
-  directory and facade), 6A (3 refreshes, want 0), 2A (got seqnum 7, want 6,
+  directory and facade), H3 (3 refreshes, want 0), F (got seqnum 7, want 6,
   both languages), X8 Rust (collected offsets beyond the real array), W2 (Go
   on a seqnum tie and a newer empty file, Rust on the newer empty file),
   R1-R5 (seven registry tests). The Go X8 test and the registry re-watch
   test are parity and regression guards that pass either way.
 - D, the Rust refiltered-step error restore, has no fault-injection seam;
-  it is covered by review.
+  it is untested and covered by review only.
+- PR #31 review round (2026-12-05/06), each failing with its fix reverted:
+  Go `TestPostingLinkInsideCurrentArrayIsRejected` (StepBack returned a row
+  from a fake array), `TestBackwardEntryArrayLinkOverCurrentArrayIsRejected`
+  (open succeeded), `TestUnusedEntryArrayLinkIsNotChecked` (open failed);
+  Rust `backward_entry_array_link_over_current_array_is_rejected` (collected
+  a seventh, garbage offset), `live_listing_outgrowing_cached_size_is_not_rejected`
+  (`InvalidOffsetArrayOffset` after 85,292 offsets),
+  `recreated_armed_directory_keeps_receiving_files`,
+  `dropping_vanished_symlink_watch_keeps_its_target_armed`,
+  `deep_symlink_does_not_hide_shallow_directory`,
+  `journal_file_reached_by_two_routes_is_registered_once`,
+  `rescan_keeps_files_it_cannot_inspect` (unit). Guards that pass either
+  way: Rust `filtered_previous_from_past_end_recovers_damaged_tail` (#34: a
+  freshly installed filter refreshes recovery first and an installed one
+  answers from cached state, so no fixture reaches the unrecovered probe;
+  the fix is covered by review), and the Rust posting-count overlap check
+  (#28: an overlapping link lands on a slot whose type byte is a multiple of
+  8, never ENTRY_ARRAY, so the header check rejects it first; kept for parity
+  with Go).
 - Go and Rust behave the same for every shared item; the registry is
   Rust-only (Go has no registry).
 
@@ -345,6 +425,14 @@ Tests or equivalent validation:
 - `tests/duplication/check_duplication.py`: OK; the baseline records only
   reductions (eight pairs shrank).
 - `tests/docs/check_wiki_docs.py`: 16 pages validated.
+- PR #31 review round (2026-12-06): `CGO_ENABLED=0 go test ./...` and
+  `CGO_ENABLED=1 go test ./...` pass; `cargo test --workspace` passes; the
+  log-writer lib suite passes with 4 threads; the registry suite passed
+  three times in a row; duplication gate OK (4,310 production lines, no new
+  duplication); 16 wiki pages validated; SOW audit clean. `cargo clippy
+  --workspace` fails on pre-existing lints in the legacy
+  `jf/journal_file/src/file.rs` (untouched; CI runs no clippy), and no
+  clippy finding in the changed crates is on a changed line.
 
 Real-use evidence:
 
@@ -352,6 +440,9 @@ Real-use evidence:
   (`.local/sow0045-oracle/systemd-v262-build/journalctl`, `systemd 262`):
   reader hardening PASS (552 observations), directory matrix PASS, mixed
   directory 42/42, journalctl query matrix 3,590/3,590.
+- PR #31 review round, same oracle (2026-12-06): reader hardening PASS (552
+  observations, 18 s), directory matrix PASS (40 s), mixed directory 42/42
+  (17 s), journalctl query matrix 3,590/3,590 (212 s).
 
 Reviewer findings:
 
@@ -366,7 +457,11 @@ Reviewer findings:
      plugin does; accepted as the decided behavior (5B).
   5. Every notify watch removal now rebuilds the watcher and rescans the
      remaining watched directories, so unwatch costs a rescan; accepted,
-     because watch changes are rare and correctness needs it.
+     because watch changes are rare and correctness needs it. PR #31 round:
+     dropping a vanished armed directory now takes the same path.
+  7. PR #31 round: event-time alias checks resolve candidate files with the
+     same file name only, so their cost stays proportional to same-named
+     files; scans resolve each journal file once.
   6. A subdirectory the scan cannot read is now skipped instead of failing
      the whole watch, as the Netdata plugin skips it; documented in
      `scan_journal_files`.
@@ -421,6 +516,15 @@ Lessons:
 
 - See Lessons Extracted.
 
+Follow-up mapping (PR #31 review round):
+
+- Fixed: #46, #7/#32, #30, #28, #34, #4/#33/#41, #38, #10/#35, #11/#47,
+  #31, #48, #29 (10A), #17, #2/#37/#45, #5/#27, #19/#42, #22, #20, the
+  clock wording (#0, #8, #9, #14, #23, #44), and the SOW/spec items.
+- No change: #43 (the ledger's 3,587 is the 2026-11-01 run, labeled
+  "Earlier"); #39 (the guard it asks to test is unreachable in the recovery
+  count; the meaningful test is on `appendNode`).
+
 Follow-up mapping:
 
 - A-J, X6-X8, T1, W1-W4, R1-R5: implemented.
@@ -443,6 +547,11 @@ the log-writer test race behind the failing coverage job is gone.
 
 ## Lessons Extracted
 
+- A bound computed from cached state (the reader's file size) must be
+  re-read before it rejects anything on a live file; a test that grows the
+  file under an open reader catches it.
+- A guard test must fail with only its guard removed; two fixtures here
+  failed earlier for unrelated reasons and proved nothing.
 - A "treat unknown as covered" shortcut hid two different states (missing
   and uninspectable) with opposite correct answers; the registry now names
   each state, and tests cover both.
@@ -453,8 +562,10 @@ the log-writer test race behind the failing coverage job is gone.
 
 ## Followup
 
-- None. Pending SOWs touched here (SOW-0165, SOW-0182, SOW-0183) keep their
-  own scope.
+- SOW-0185 (pending): notify-initiated watch loss on shared inodes, and
+  notify's recursive watch failing on an unreadable subdirectory.
+- Pending SOWs touched here (SOW-0165, SOW-0182, SOW-0183) keep their own
+  scope.
 
 ## Regression Log
 

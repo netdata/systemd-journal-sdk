@@ -1,0 +1,209 @@
+# SOW-0185 - Registry Watch Loss In notify
+
+## Status
+
+Status: open
+
+Sub-state: tracked 2026-12-05 from the PR #31 review round (SOW-0184
+decision 12A).
+
+## Requirements
+
+### Purpose
+
+Keep every watched directory of the Rust journal registry reporting new
+journal files, even when notify removes a kernel watch that two watched
+paths share, or cannot arm a recursive watch because one subdirectory is
+unreadable.
+
+### User Request
+
+The user decided on 2026-12-05 to track this limit as a pending SOW instead
+of fixing it in PR #31, and to state the limit in the product spec.
+
+### Assistant Understanding
+
+Facts:
+
+- inotify returns one watch descriptor per inode. A symlink path and a
+  separately watched target share it; removing either removes it for both.
+- notify 8.2.0 removes the watch of a deleted symlink inside a recursive
+  watch on its own (`inotify.rs:292-303` in the notify crate), without the
+  registry seeing a removal it could react to. A separately armed target
+  directory then stops reporting.
+- systemd keeps the first path and ignores the second
+  (`systemd/systemd @ v262` `src/libsystemd/sd-journal/sd-journal.c:2095-2099`).
+- Found while testing SOW-0184 (2026-12-06): notify's recursive
+  `watch_directory` fails as a whole with EACCES when any subdirectory
+  cannot be read, so a rebuild cannot re-arm that watched directory and it
+  stops reporting. The Netdata plugin logs watch errors per directory and
+  keeps the rest (`systemd-journal-watcher.c:589-594`).
+- The Netdata plugin stores both and relies on a full rescan every 5 minutes
+  (`netdata/netdata @ 97c551f829`
+  `src/collectors/systemd-journal.plugin/systemd-internals.h:18`,
+  `systemd-main.c:478-488`).
+
+Inferences:
+
+- Two fixes exist: detect shared inodes in the registry and re-arm after
+  such removals, or add a periodic full rescan as a safety net (Netdata's
+  approach), which also covers any other missed event.
+
+Unknowns:
+
+- None that investigation cannot resolve; the choice between the two fixes
+  is a user decision at activation.
+
+### Acceptance Criteria
+
+- A test with a separately watched directory and a symlink to it inside a
+  recursive watch shows that deleting the symlink does not stop new files in
+  the target from being reported.
+- A watched directory with one unreadable subdirectory still reports new
+  files in its readable subdirectories, shown by a test.
+- The product spec no longer needs the limit notes.
+
+## Analysis
+
+Sources checked:
+
+- `rust/src/crates/journal-registry/src/registry/mod.rs`
+- `rust/src/crates/journal-registry/src/registry/monitor.rs`
+- notify 8.2.0 `src/inotify.rs`
+
+Current state:
+
+- Registry-initiated removals rebuild the watcher (SOW-0184); notify-initiated
+  removals do not reach the registry.
+
+Risks:
+
+- A periodic rescan costs a full scan of every watched tree per period.
+
+## Pre-Implementation Gate
+
+Status: needs-user-decision
+
+Problem / root-cause model:
+
+- See Facts.
+
+Evidence reviewed:
+
+- The sources above.
+
+Affected contracts and surfaces:
+
+- Rust registry only; Go has no registry.
+
+Existing patterns to reuse:
+
+- `Registry::rebuild` and `reconcile` from SOW-0184.
+
+Risk and blast radius:
+
+- Registry watch lifecycle only.
+
+Sensitive data handling plan:
+
+- None involved.
+
+Implementation plan:
+
+1. Present the two fixes with costs and get the user's choice.
+2. Implement it with the acceptance test.
+3. Remove the spec limit note.
+
+Validation plan:
+
+- The acceptance criteria and the registry suites.
+
+Artifact impact plan:
+
+- AGENTS.md: none.
+- Runtime project skills: none.
+- Specs: `product-scope.md` registry bullet.
+- End-user/operator docs: none expected.
+- End-user/operator skills: none.
+- SOW lifecycle: move to done when complete.
+- SOW-status.md: updated whenever this SOW changes state.
+
+Open-source reference evidence:
+
+- Listed under Facts.
+
+Open decisions:
+
+- Fix choice for shared inodes:
+  1. Detect paths sharing an inode and re-arm the registry after any notify
+     removal of one of them.
+  2. Add a periodic full rescan of watched trees as a safety net.
+- Fix choice for unreadable subdirectories: arm per-directory
+  (non-recursive) watches as Netdata does, or arm the recursive watch while
+  skipping unreadable subdirectories, if notify allows it.
+
+## Implications And Decisions
+
+- None yet.
+
+## Plan
+
+1. See the implementation plan.
+
+## Implementation And Review Plan
+
+Implementation:
+
+- The project manager implements and validates the SOW in one chunk.
+
+Reviewers:
+
+- Whole-SOW self-review after local validation; tests are the gate. External
+  reviewers are not used.
+
+Repository boundary block for every external-agent prompt:
+
+```text
+CRITICAL REPOSITORY BOUNDARY:
+- Do not make changes outside this repository for any reason.
+- Repository path: current repository root.
+- You may inspect external references read-only when the task requires it.
+- Write, edit, delete, move, reset, checkout, install, generate, cache, or format nothing outside this repository.
+- The only write exception outside the repository is /tmp.
+- Prefer .local/ inside this repository for scratch work, generated temporary files, cloned references, logs, and working notes.
+```
+
+Failure handling:
+
+- A failing test, audit or activation check stops the work; the failure and
+  its fix are recorded in the Execution Log.
+
+## Execution Log
+
+### 2026-12-05
+
+- Created from SOW-0184 decision 12A.
+
+### 2026-12-06
+
+- Added the unreadable-subdirectory limit found while testing SOW-0184.
+
+## Validation
+
+Pending.
+
+## Outcome
+
+Pending.
+
+## Lessons Extracted
+
+Pending.
+
+## Followup
+
+None.
+
+## Regression Log
+
+None.

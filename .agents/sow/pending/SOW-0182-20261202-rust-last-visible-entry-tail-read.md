@@ -154,8 +154,8 @@ CRITICAL REPOSITORY BOUNDARY:
 
 Failure handling:
 
-- A failing test or audit stops the work; the failure and its fix are
-  recorded in the Execution Log.
+- A failing test, audit or activation check (including the Go analysis)
+  stops the work; the failure and its fix are recorded in the Execution Log.
 
 ## Execution Log
 

@@ -777,3 +777,9 @@ Implemented in SOW-0184: the test takes the lock.
 
 Reproduced locally with `--test-threads=4` before the fix; the log-writer
 lib tests pass repeatedly at that setting after it.
+
+### Lifecycle
+
+Reopened for this regression and completed again in the same change
+(SOW-0184, PR #31); the fix shipped with it, so the SOW stays completed in
+`done/`.

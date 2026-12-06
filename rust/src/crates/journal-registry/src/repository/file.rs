@@ -643,18 +643,40 @@ pub(crate) const MAX_SCAN_DEPTH: usize = 10;
 /// Scan a directory recursively for journal files, as the Netdata
 /// systemd-journal plugin does: symlinked directories and journal files are
 /// followed, a directory reached twice (by its resolved path) is scanned once,
-/// and recursion stops [`MAX_SCAN_DEPTH`] levels down. Files keep the path
-/// they were reached by, which is the path notify reports for them. An
-/// unreadable entry below `path`, such as a dangling symlink, is skipped.
+/// and recursion stops [`MAX_SCAN_DEPTH`] levels down. A journal file reached
+/// by more than one route is listed once, as systemd keys files by their
+/// resolved path (see [`JournalScan`] for the route kept). An unreadable entry
+/// below `path`, such as a dangling symlink, is skipped.
 pub fn scan_journal_files(path: &str) -> Result<Vec<File>> {
-    let mut files = Vec::new();
+    Ok(scan_journal_tree(path)?.files)
+}
+
+/// The result of scanning one watched directory.
+pub(crate) struct JournalScan {
+    /// One entry per resolved journal file. The route kept is the one with no
+    /// symlink in it when there is one, otherwise the first of: a route whose
+    /// last component is not a symlink, the shallowest, the lexically smallest.
+    pub(crate) files: Vec<File>,
+    /// Entries below the root that could not be read; files registered under
+    /// them earlier are not proven gone.
+    pub(crate) unreadable: Vec<PathBuf>,
+}
+
+pub(crate) fn scan_journal_tree(path: &str) -> Result<JournalScan> {
+    let mut routes: std::collections::HashMap<PathBuf, (bool, (bool, usize, PathBuf))> =
+        std::collections::HashMap::new();
+    let mut unreadable = Vec::new();
     let mut visited = std::collections::HashSet::new();
     let walk = walkdir::WalkDir::new(path)
         .follow_links(true)
         .max_depth(MAX_SCAN_DEPTH + 1)
         .into_iter()
         .filter_entry(|entry| {
+            // A directory at the last depth is yielded but not descended, so
+            // it must not claim the visit a shallower route would scan
+            // (Netdata checks the depth before marking a directory visited).
             !entry.file_type().is_dir()
+                || entry.depth() > MAX_SCAN_DEPTH
                 || std::fs::canonicalize(entry.path()).map_or(true, |real| visited.insert(real))
         });
 
@@ -663,16 +685,34 @@ pub fn scan_journal_files(path: &str) -> Result<Vec<File>> {
             Ok(entry) => entry,
             Err(e) if e.depth() > 0 => {
                 tracing::debug!("skipping unreadable journal path: {}", e);
+                if let Some(path) = e.path() {
+                    unreadable.push(path.to_path_buf());
+                }
                 continue;
             }
             Err(e) => return Err(e.into()),
         };
-        if entry.file_type().is_file() {
-            if let Some(file) = File::from_path(entry.path()) {
-                files.push(file);
-            }
+        if !entry.file_type().is_file() || File::from_path(entry.path()).is_none() {
+            continue;
         }
+        let route = entry.path().to_path_buf();
+        let real = std::fs::canonicalize(&route).unwrap_or_else(|_| route.clone());
+        let direct = real == route;
+        let rank = (entry.path_is_symlink(), entry.depth(), route);
+        routes
+            .entry(real)
+            .and_modify(|kept| {
+                if !kept.0 && (direct || rank < kept.1) {
+                    *kept = (direct, rank.clone());
+                }
+            })
+            .or_insert((direct, rank));
     }
 
-    Ok(files)
+    let mut files: Vec<File> = routes
+        .into_values()
+        .filter_map(|(_, (_, _, route))| File::from_path(&route))
+        .collect();
+    files.sort();
+    Ok(JournalScan { files, unreadable })
 }

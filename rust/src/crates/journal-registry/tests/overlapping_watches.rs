@@ -205,16 +205,18 @@ fn unwatch_parent_after_watched_child_vanished_succeeds() {
     f.wait_forgotten(&active(&f, MACHINE_A));
     f.registry.unwatch_directory(&root).unwrap();
     f.expect(&[]);
-    // The dropped directory is no longer watched.
-    f.registry.unwatch_directory(&child).unwrap();
 
-    // Nothing is stuck: both can be watched again.
+    // Nothing is stuck: both can be watched again. A stale "already watched"
+    // entry for the child would skip its scan, so its existing file shows the
+    // child was dropped.
     std::fs::create_dir(f.machine(MACHINE_A)).unwrap();
+    std::fs::write(active(&f, MACHINE_A), b"").unwrap();
     f.registry.watch_directory(&child).unwrap();
+    f.expect(&[&active(&f, MACHINE_A)]);
     f.registry.watch_directory(&root).unwrap();
-    f.expect(&[&active(&f, MACHINE_B)]);
+    f.expect(&[&active(&f, MACHINE_A), &active(&f, MACHINE_B)]);
     let created = f.create_and_wait(MACHINE_A, "user-1000.journal");
-    f.expect(&[&active(&f, MACHINE_B), &created]);
+    f.expect(&[&active(&f, MACHINE_A), &active(&f, MACHINE_B), &created]);
 }
 
 #[test]

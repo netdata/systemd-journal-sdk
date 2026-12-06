@@ -488,7 +488,30 @@ the file size (`journal-file.c:667`, `:671`).
 
 ### Validation
 
-Rust `entry_array_link_inside_current_array_is_rejected` fails without the
-fix (it collected offsets past the real array); the Go twin passes before
-and after, because Go already validated each item, and stays as a parity
-guard. Full suites pass.
+- Rust `entry_array_link_inside_current_array_is_rejected` fails without the
+  fix (it collected offsets past the real array) and now asserts
+  `InvalidOffsetArrayOffset`.
+- PR #31 review round (SOW-0184 decision 9A): the first Go twin passed with
+  or without its guard (its fixture failed earlier, on an invalid slot). Go
+  now checks links in one helper, `followArrayLink`, only when the walk
+  follows them (as Rust does), plus the lazy posting walk `appendNode`,
+  where slot bytes could pose as an array. Acyclic backward links stay
+  readable (SOW-0159), but one whose target extends over the current array
+  is rejected in both languages. Rust re-reads a live file's size before
+  rejecting a chain by the item bound. Tests that fail without these fixes:
+  Go `TestPostingLinkInsideCurrentArrayIsRejected`,
+  `TestBackwardEntryArrayLinkOverCurrentArrayIsRejected`,
+  `TestUnusedEntryArrayLinkIsNotChecked`; Rust
+  `backward_entry_array_link_over_current_array_is_rejected`,
+  `live_listing_outgrowing_cached_size_is_not_rejected`.
+- Commands: `CGO_ENABLED=0 go test ./...`, `CGO_ENABLED=1 go test ./...` and
+  `cargo test --workspace` pass (SOW-0184 Validation).
+- Sensitive data: none.
+- Artifacts: no spec, doc, skill or `AGENTS.md` change for this note; see
+  SOW-0184 for the PR's artifact updates.
+
+### Lifecycle
+
+Reopened for this regression and completed again in the same change
+(SOW-0184, PR #31); the fix shipped with it, so the SOW stays completed in
+`done/`.

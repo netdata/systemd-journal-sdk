@@ -631,9 +631,6 @@ func (r *Reader) refreshEntryOffsets() (bool, error) {
 	return changed, nil
 }
 
-// liveEntriesChanged reports whether the on-disk entry population may differ
-// from the loaded one. It reads only the header, as libsystemd reads n_entries
-// from its mapping, so an unchanged file keeps its cached windows.
 // refreshLiveEntries reloads the entry offsets when the live header shows a
 // changed population; libsystemd resolves seek locations against it.
 func (r *Reader) refreshLiveEntries() (bool, error) {
@@ -644,6 +641,9 @@ func (r *Reader) refreshLiveEntries() (bool, error) {
 	return r.refreshEntryOffsets()
 }
 
+// liveEntriesChanged reports whether the on-disk entry population may differ
+// from the loaded one. It reads only the header, as libsystemd reads n_entries
+// from its mapping, so an unchanged file keeps its cached windows.
 func (r *Reader) liveEntriesChanged() (bool, error) {
 	if r.accessor == nil {
 		return false, errInvalidJournal
@@ -746,17 +746,8 @@ func (r *Reader) loadEntryArray() error {
 		}
 		offsets = append(offsets, chunkOffsets...)
 		remaining -= toRead
-		if arrayLinkOverlaps(offset, header) {
-			return errCorruptObject
-		}
-		if remaining > 0 && header.nextArrayOffset != 0 {
-			if header.nextArrayOffset <= highest {
-				if err := rejectArrayRevisit(r, r.header.entryArrayOffset, offset, header.nextArrayOffset, errCorruptObject); err != nil {
-					return err
-				}
-			} else {
-				highest = header.nextArrayOffset
-			}
+		if highest, err = followArrayLink(r, r.header.entryArrayOffset, offset, header, highest, remaining); err != nil {
+			return err
 		}
 		offset = header.nextArrayOffset
 	}

@@ -7,7 +7,7 @@ pub mod error;
 pub use error::RegistryError;
 
 use crate::registry::error::Result;
-use crate::repository::{MAX_SCAN_DEPTH, Repository as BaseRepository, scan_journal_files};
+use crate::repository::{MAX_SCAN_DEPTH, Repository as BaseRepository, scan_journal_tree};
 use crate::{File, FileInfo, TimeRange};
 use journal_common::Seconds;
 use journal_common::collections::{HashMap, HashSet};
@@ -63,6 +63,20 @@ impl Repository {
         self.base.remove(file)?;
         self.file_metadata.remove(file);
         Ok(())
+    }
+
+    /// Whether a registered file other than `path` resolves to `real`: the
+    /// same journal file reached by another route. Files are keyed by the
+    /// route they were found by, so candidates are narrowed by file name
+    /// before resolving them.
+    fn has_alias(&self, path: &Path, real: &Path) -> bool {
+        let name = path.file_name();
+        self.file_metadata.keys().any(|file| {
+            let other = file.as_path();
+            other != path
+                && other.file_name() == name
+                && std::fs::canonicalize(other).is_ok_and(|resolved| resolved == real)
+        })
     }
 
     /// Keep only the files for which `keep` returns true
@@ -174,7 +188,8 @@ enum Coverage {
     /// A component exists but could not be inspected (for example EACCES).
     /// Treated as covered: once `..` is rejected, only a plain name below
     /// `outer` gets here, which neither the scan nor a watch of its own can
-    /// reach, so its files are kept and no watch is armed for it.
+    /// reach, so its files are kept (a rescan of `outer` does not drop them)
+    /// and no watch is armed for it.
     Uninspectable,
 }
 
@@ -372,28 +387,33 @@ impl RegistryInner {
     /// Make the registered files under `dir` match the disk. Needed wherever a
     /// notify watch changed hands, because events in between are lost.
     fn reconcile(&mut self, dir: &str) -> Result<()> {
-        let files = scan_journal_files(dir)?;
+        let scan = scan_journal_tree(dir)?;
+        let files = scan.files;
         info!("found {} journal files in {}", files.len(), dir);
 
         let found: HashSet<&str> = files.iter().map(File::path).collect();
         // Files under a watched directory this scan cannot reach (behind a
-        // symlink or `..`) belong to that directory's own scan.
-        let unreached: Vec<&String> = self
+        // symlink, `..` or an unreadable component) belong to that directory's
+        // own scan, and files under an unreadable entry are not proven gone.
+        let unreached: Vec<&Path> = self
             .watched_directories
             .iter()
             .filter(|other| {
                 other.as_str() != dir
                     && Path::new(other.as_str()).starts_with(dir)
-                    && covers(dir, Path::new(other.as_str())) == Coverage::NotCovered
+                    && matches!(
+                        covers(dir, Path::new(other.as_str())),
+                        Coverage::NotCovered | Coverage::Uninspectable
+                    )
             })
+            .map(|other| Path::new(other.as_str()))
+            .chain(scan.unreadable.iter().map(PathBuf::as_path))
             .collect();
         self.repository.retain_files(|file| {
             let path = file.as_path();
             !path.starts_with(dir)
                 || found.contains(file.path())
-                || unreached
-                    .iter()
-                    .any(|other| path.starts_with(other.as_str()))
+                || unreached.iter().any(|other| path.starts_with(other))
         });
         drop(found);
 
@@ -402,6 +422,12 @@ impl RegistryInner {
             // a file it has already covered.
             if self.repository.file_metadata.contains_key(&file) {
                 continue;
+            }
+            if let Ok(real) = std::fs::canonicalize(file.as_path()) {
+                if self.repository.has_alias(file.as_path(), &real) {
+                    trace!("{:?} is already registered by another route", file.path());
+                    continue;
+                }
             }
             trace!("adding file to repository: {:?}", file.path());
             if let Err(e) = self.repository.insert(file) {
@@ -421,8 +447,24 @@ impl RegistryInner {
 
     /// A watched directory whose removal notify reported is dropped even if
     /// its path is not checkable (a `..` path), unless it exists again.
+    ///
+    /// A directory recreated before its removal is handled is a new inode:
+    /// a watch of its own died with the old one, so the watcher is rebuilt;
+    /// one covered by an ancestor is re-watched by notify on its creation, but
+    /// files created before that are found only by a rescan.
     fn forget_removed(&mut self, dir: String) {
         if std::fs::metadata(&dir).is_ok() {
+            if self.armed_directories.contains(&dir) {
+                let armed = self.armed_directories.clone();
+                if let Err(e) = self.rebuild(&armed) {
+                    error!("failed to re-arm notify watches after {} was recreated: {}", dir, e);
+                }
+                for other in self.armed_directories.clone() {
+                    self.reconcile_logged(&other);
+                }
+            } else {
+                self.reconcile_logged(&dir);
+            }
             return;
         }
         info!("watched directory {} was removed; dropping it", dir);
@@ -435,20 +477,27 @@ impl RegistryInner {
         if vanished.is_empty() {
             return;
         }
-        for dir in &vanished {
-            // The kernel dropped the watch with the directory; drop notify's
-            // entry too, so watching the path again later arms it afresh.
-            if self.armed_directories.remove(dir) {
-                if let Err(e) = self.monitor.unwatch_directory(dir) {
-                    trace!("notify watch for vanished {} already gone: {}", dir, e);
-                }
-            }
-        }
         let watched = &self.watched_directories;
         self.repository.retain_files(|file| {
             let path = file.as_path();
             !vanished.iter().any(|dir| path.starts_with(dir)) || reached(watched.iter(), path)
         });
+        // The kernel dropped the watch with the directory, but notify keeps its
+        // entry, and removing it can disarm other watches (path prefix,
+        // shared inode), so the watcher is rebuilt like any other removal.
+        if vanished
+            .iter()
+            .any(|dir| self.armed_directories.contains(dir))
+        {
+            match self.rearm(outermost(&self.watched_directories)) {
+                Ok(rearmed) => {
+                    for dir in rearmed {
+                        self.reconcile_logged(&dir);
+                    }
+                }
+                Err(e) => error!("failed to re-arm notify watches: {}", e),
+            }
+        }
     }
 
     fn reconcile_logged(&mut self, dir: &str) {
@@ -626,9 +675,22 @@ impl Registry {
             warn!("path is not a valid journal file: {:?}", path);
             return;
         };
+        if Self::is_alias(inner, path) {
+            return;
+        }
         if let Err(e) = inner.repository.insert(file) {
             error!("failed to insert file: {}", e);
         }
+    }
+
+    /// One journal file is registered once, whichever route reports it.
+    fn is_alias(inner: &RegistryInner, path: &Path) -> bool {
+        let alias = std::fs::canonicalize(path)
+            .is_ok_and(|real| inner.repository.has_alias(path, &real));
+        if alias {
+            trace!("{:?} is already registered by another route", path);
+        }
+        alias
     }
 
     fn remove_event_path(inner: &mut RegistryInner, path: &Path) {
@@ -669,6 +731,9 @@ impl Registry {
         let Some(new_file) = File::from_path(new_path) else {
             return;
         };
+        if Self::is_alias(inner, new_path) {
+            return;
+        }
         info!("inserting new file: {:?}", new_file.path());
         if let Err(e) = inner.repository.insert(new_file) {
             error!("failed to insert new file: {}", e);
@@ -743,5 +808,58 @@ mod tests {
         };
         assert!(inner.rebuild(&target).is_err());
         assert_eq!(inner.armed_directories, good);
+    }
+
+    /// A rescan that cannot read a subdirectory keeps the files registered
+    /// under it, and those under a nested watched directory it cannot inspect:
+    /// neither is proven gone.
+    #[cfg(unix)]
+    #[test]
+    fn rescan_keeps_files_it_cannot_inspect() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        let p = root.join("p");
+        let q = p.join("q");
+        std::fs::create_dir_all(&q).unwrap();
+        let in_p = p.join("system.journal");
+        let in_q = q.join("user-1000.journal");
+        std::fs::write(&in_p, b"").unwrap();
+        std::fs::write(&in_q, b"").unwrap();
+        let root_str = root.to_str().unwrap().to_string();
+
+        let (monitor, _events) = Monitor::new().unwrap();
+        let mut inner = RegistryInner {
+            repository: Repository::new(),
+            watched_directories: [root_str.clone(), q.to_str().unwrap().to_string()]
+                .into_iter()
+                .collect(),
+            armed_directories: HashSet::default(),
+            monitor,
+        };
+        inner.reconcile(&root_str).unwrap();
+        let registered = |inner: &RegistryInner| -> Vec<PathBuf> {
+            let mut paths: Vec<PathBuf> = inner
+                .repository
+                .file_metadata
+                .keys()
+                .map(|file| file.as_path().to_path_buf())
+                .collect();
+            paths.sort();
+            paths
+        };
+        assert_eq!(registered(&inner), vec![in_q.clone(), in_p.clone()]);
+
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = std::fs::read_dir(&p).is_err();
+        let rescanned = inner.reconcile(&root_str);
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if !unreadable {
+            eprintln!("skipped: permissions do not restrict this user");
+            return;
+        }
+        rescanned.unwrap();
+        assert_eq!(registered(&inner), vec![in_q, in_p]);
     }
 }

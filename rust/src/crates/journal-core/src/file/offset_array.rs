@@ -87,6 +87,18 @@ impl Node {
         if next_offset > self.offset && next_offset.get() - self.offset.get() < size {
             return Err(JournalError::InvalidOffsetArrayOffset);
         }
+        // Acyclic backward links stay readable (SOW-0159), but one whose
+        // target extends over this array shares its storage too.
+        if next_offset < self.offset {
+            let next_size = journal_file
+                .reader_offset_array_ref(next_offset)?
+                .header
+                .object_header
+                .size;
+            if self.offset.get() - next_offset.get() < next_size {
+                return Err(JournalError::InvalidOffsetArrayOffset);
+            }
+        }
         let remaining_items = {
             let n = self.remaining_items.get().saturating_sub(self.len().get());
             NonZeroUsize::new(n).ok_or(JournalError::EmptyOffsetArrayNode)?
@@ -376,12 +388,12 @@ impl List {
         offsets: &mut Vec<NonZeroU64>,
     ) -> Result<()> {
         let mut node = self.head(journal_file)?;
-        let limit = collect_limit(journal_file)?;
+        let mut limit = CollectLimit::new(journal_file)?;
         let start = offsets.len();
 
         loop {
             {
-                check_collect_limit(offsets.len() - start, node.len().get(), limit)?;
+                limit.check(journal_file, offsets.len() - start, node.len().get())?;
                 // Size by each node's real capacity: the header item count
                 // may be damaged, and reserving it can overflow or abort.
                 offsets.reserve(node.len().get());
@@ -684,19 +696,21 @@ impl Cursor {
         offsets: &mut Vec<NonZeroU64>,
     ) -> Result<()> {
         let mut node = self.node(journal_file)?;
+        let mut limit = CollectLimit::new(journal_file)?;
+        let start = offsets.len();
 
         // Copy from position in the current array
         {
+            let current = node.len().get().saturating_sub(self.array_index);
+            limit.check(journal_file, 0, current)?;
             let array = journal_file.reader_offset_array_ref(node.offset())?;
             let remaining_items = node.remaining_items.get();
             array.collect_offsets(self.array_index, remaining_items, offsets)?;
         }
 
         // Copy from subsequent arrays
-        let limit = collect_limit(journal_file)?;
-        let start = offsets.len();
         while let Some(next_node) = node.next(journal_file)? {
-            check_collect_limit(offsets.len() - start, next_node.len().get(), limit)?;
+            limit.check(journal_file, offsets.len() - start, next_node.len().get())?;
             let array = journal_file.reader_offset_array_ref(next_node.offset())?;
             let remaining_items = next_node.remaining_items.get();
             array.collect_offsets(0, remaining_items, offsets)?;
@@ -710,15 +724,46 @@ impl Cursor {
 /// Every item names a distinct object of at least 16 bytes, so a chain
 /// yielding more items than the file holds objects reuses storage. systemd
 /// bounds the count the same way at open (journal-file.c:667-671).
-fn collect_limit<M: MemoryMap>(journal_file: &JournalFile<M>) -> Result<usize> {
-    Ok(usize::try_from(journal_file.reader_file_size()? / 16).unwrap_or(usize::MAX))
+///
+/// The bound starts from the cached file size, which a live reader may not
+/// have refreshed since the writer grew the file; it re-reads the extent once
+/// before rejecting, so the healthy path makes no extra system call.
+struct CollectLimit {
+    limit: usize,
+    refreshed: bool,
 }
 
-fn check_collect_limit(collected: usize, next: usize, limit: usize) -> Result<()> {
-    if collected.saturating_add(next) > limit {
-        return Err(JournalError::InvalidOffsetArrayOffset);
+impl CollectLimit {
+    fn new<M: MemoryMap>(journal_file: &JournalFile<M>) -> Result<Self> {
+        Ok(Self {
+            limit: items_in(journal_file.reader_file_size()?),
+            refreshed: false,
+        })
     }
-    Ok(())
+
+    fn check<M: MemoryMap>(
+        &mut self,
+        journal_file: &JournalFile<M>,
+        collected: usize,
+        next: usize,
+    ) -> Result<()> {
+        let wanted = collected.saturating_add(next);
+        if wanted <= self.limit {
+            return Ok(());
+        }
+        if !self.refreshed {
+            self.refreshed = true;
+            self.limit = items_in(journal_file.reader_extent()?);
+            if wanted <= self.limit {
+                return Ok(());
+            }
+        }
+        Err(JournalError::InvalidOffsetArrayOffset)
+    }
+}
+
+fn items_in(file_size: u64) -> usize {
+    usize::try_from(file_size / 16).unwrap_or(usize::MAX)
 }
 
 impl std::fmt::Debug for Cursor {

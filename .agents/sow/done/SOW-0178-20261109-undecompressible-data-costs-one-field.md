@@ -436,14 +436,26 @@ allocation there.
 
 ### Why Validation Missed It
 
-The same-failure scan covered the SDK crates, not the legacy crate.
+Not a missed scan: the 2026-11-25 user decision (scope of 3A) left `jf`
+unchanged, because copying the bound there grew the duplication the CI gate
+enforces.
 
 ### Fix
 
-Implemented in SOW-0184: `rust/src/crates/jf/journal_file/src/object.rs`
-rejects a size above `(payload length - 8) * 255`.
+Implemented in SOW-0184 (inventory item X6, approved with its
+recommendations on 2026-12-04): `rust/src/crates/jf/journal_file/src/object.rs`
+rejects a size above `(payload length - 8) * LZ4_MAX_EXPANSION`. This
+reverses the 2026-11-25 decision; the duplication gate passes with this
+version (its baseline only shrank). The reversal was not called out when it
+was approved, so it was reported to the user on 2026-12-06 for confirmation.
 
 ### Validation
 
 `lz4_size_prefix_beyond_maximum_expansion_is_rejected` passes; the Rust
 workspace passes.
+
+### Lifecycle
+
+Reopened for this regression and completed again in the same change
+(SOW-0184, PR #31); the fix shipped with it, so the SOW stays completed in
+`done/`.
