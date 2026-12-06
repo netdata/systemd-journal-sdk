@@ -28,7 +28,8 @@ Facts:
 - inotify returns one watch descriptor per inode. A symlink path and a
   separately watched target share it; removing either removes it for both.
 - notify 8.2.0 removes the watch of a deleted symlink inside a recursive
-  watch on its own (`inotify.rs:292-303` in the notify crate), without the
+  watch on its own (`notify-rs/notify @ a1d7c2d8f8`
+  `notify/src/inotify.rs:292-303`), without the
   registry seeing a removal it could react to. A separately armed target
   directory then stops reporting.
 - systemd keeps the first path and ignores the second
@@ -36,8 +37,15 @@ Facts:
 - Found while testing SOW-0184 (2026-12-06): notify's recursive
   `watch_directory` fails as a whole with EACCES when any subdirectory
   cannot be read, so a rebuild cannot re-arm that watched directory and it
-  stops reporting. The Netdata plugin logs watch errors per directory and
-  keeps the rest (`systemd-journal-watcher.c:589-594`).
+  stops reporting. The Netdata plugin watches each directory separately: a
+  failed watch is logged and counted, the others keep working, and the
+  watcher restarts to retry (`netdata/netdata @ 97c551f829`
+  `src/collectors/systemd-journal.plugin/systemd-journal-watcher.c:112-135,586-591`).
+- Found in the PR #31 review (2026-12-06): a journal file moved out of the
+  watched tree arrives as a rename with only its old path
+  (`RenameMode::From`), which the registry ignores
+  (`rust/src/crates/journal-registry/src/registry/mod.rs`, `process_event`),
+  so the file stays registered until a rescan.
 - The Netdata plugin stores both and relies on a full rescan every 5 minutes
   (`netdata/netdata @ 97c551f829`
   `src/collectors/systemd-journal.plugin/systemd-internals.h:18`,
@@ -136,15 +144,32 @@ Open decisions:
 
 - Fix choice for shared inodes:
   1. Detect paths sharing an inode and re-arm the registry after any notify
-     removal of one of them.
-  2. Add a periodic full rescan of watched trees as a safety net.
-- Fix choice for unreadable subdirectories: arm per-directory
-  (non-recursive) watches as Netdata does, or arm the recursive watch while
-  skipping unreadable subdirectories, if notify allows it.
+     removal of one of them. Cost: an inode map kept in sync with every
+     watch change. Risk: covers only this cause of watch loss.
+  2. Add a periodic full rescan of watched trees as a safety net (Netdata:
+     every 5 minutes). Cost: one scan per period per watched tree. Risk:
+     changes are seen up to one period late; it also covers the move-out
+     renames and any other missed event.
+  Recommendation (to confirm at activation): 2, possibly with 1 later,
+  because it closes every missed-event class with one mechanism, as the
+  plugin it replaces does.
+- Fix choice for unreadable subdirectories:
+  1. Arm per-directory (non-recursive) watches as Netdata does. Cost: the
+     registry tracks every directory's watch itself. Risk: a larger change
+     to the watcher.
+  2. Keep the recursive watch but skip unreadable subdirectories, if notify
+     allows it. Cost: small if notify exposes it; otherwise not possible.
+  Recommendation (to confirm at activation): check 2 first, else 1.
+- Fix choice for move-out renames: treat a rename reported with only its
+  old path as a removal, or rely on the periodic rescan above.
 
 ## Implications And Decisions
 
-- None yet.
+1. 2026-12-05 (user, SOW-0184 decision 12A): track notify-initiated
+   shared-inode watch loss in this pending SOW instead of fixing it in PR
+   #31, and state the limit in the product spec. The unreadable-subdirectory
+   and move-out rename limits were added under the same decision on
+   2026-12-06.
 
 ## Plan
 
@@ -187,6 +212,8 @@ Failure handling:
 ### 2026-12-06
 
 - Added the unreadable-subdirectory limit found while testing SOW-0184.
+- Added the move-out rename limit from the PR #31 review, the option
+  trade-offs, pinned citations and the decision record.
 
 ## Validation
 

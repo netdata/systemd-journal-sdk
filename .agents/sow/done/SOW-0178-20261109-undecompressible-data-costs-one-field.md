@@ -363,6 +363,10 @@ Decisions (user, 2026-11-25):
   unpublished and used only by `journal_reader_ffi`, which returns the error
   code of each call; a C caller that keeps enumerating still pays one
   allocation per call there.
+- 2026-12-04 (user, via SOW-0184 inventory item X6): the `jf` lz4 path
+  gets the same 255x bound, reversing the 2026-11-25 scope above; the
+  duplication gate passes with it. The reversal was not called out at that
+  approval; the user confirmed keeping it on 2026-12-06.
 - `docs/Reader-APIs.md` names the Explorer indexed-values exception.
 
 Fix:
@@ -447,7 +451,7 @@ recommendations on 2026-12-04): `rust/src/crates/jf/journal_file/src/object.rs`
 rejects a size above `(payload length - 8) * LZ4_MAX_EXPANSION`. This
 reverses the 2026-11-25 decision; the duplication gate passes with this
 version (its baseline only shrank). The reversal was not called out when it
-was approved, so it was reported to the user on 2026-12-06 for confirmation.
+was approved; the user confirmed keeping it on 2026-12-06.
 
 ### Validation
 

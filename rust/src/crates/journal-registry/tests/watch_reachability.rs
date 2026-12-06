@@ -247,14 +247,13 @@ fn symlinked_directories_and_files_are_followed() {
     let linked = root.join("link").join("system.journal");
     let paths = registered_paths(&registry);
     // `other.journal` is reached as `link/other.journal` and as the file
-    // symlink `file.journal`; it is registered once, under either route.
-    assert_eq!(paths.len(), 2, "{paths:?}");
-    assert!(paths.contains(&linked), "{paths:?}");
-    assert!(
-        paths.contains(&root.join("link").join("other.journal"))
-            || paths.contains(&root.join("file.journal")),
-        "{paths:?}"
-    );
+    // symlink `file.journal`; the route whose file name is the file's own is
+    // kept, because the name gives the file's source and status.
+    let mut want = vec![linked.clone(), root.join("link").join("other.journal")];
+    want.sort();
+    let mut paths = paths;
+    paths.sort();
+    assert_eq!(paths, want);
 
     let created = root.join("link").join("user-1000.journal");
     std::fs::write(target.join("user-1000.journal"), b"").unwrap();
@@ -457,6 +456,15 @@ fn journal_file_reached_by_two_routes_is_registered_once() {
         let paths = registered_paths(&registry);
         assert_eq!(paths.len(), 1, "{real_name}/{link_name}: {paths:?}");
         assert_eq!(resolved(&paths), vec![real_journal.clone()]);
+        // Not the file symlink `alias.journal`: the name gives the source.
+        assert_eq!(paths[0].file_name(), journal.file_name(), "{paths:?}");
+
+        // A symlink with another name created later is the same file.
+        symlink(&journal, root.join("renamed.journal")).unwrap();
+        drain_for(&registry, &mut events, Duration::from_millis(300));
+        let paths = registered_paths(&registry);
+        assert_eq!(paths.len(), 1, "{real_name}/{link_name}: {paths:?}");
+        std::fs::remove_file(root.join("renamed.journal")).unwrap();
 
         let created = real.join("user-1000.journal");
         std::fs::write(&created, b"").unwrap();
@@ -479,6 +487,79 @@ fn journal_file_reached_by_two_routes_is_registered_once() {
         assert_eq!(
             resolved(&paths),
             vec![std::fs::canonicalize(&archived).unwrap()]
+        );
+    }
+}
+
+/// A journal file registered through a file symlink in one watched directory
+/// and suppressed in another stays registered when the symlink is deleted:
+/// the surviving route takes over (PR #31 review).
+#[cfg(unix)]
+#[test]
+fn deleting_registered_symlink_route_keeps_surviving_route() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let target = b.join("system.journal");
+    std::fs::write(&target, b"").unwrap();
+    symlink(&target, a.join("system.journal")).unwrap();
+    let (monitor, mut events) = Monitor::new().unwrap();
+    let registry = Registry::new(monitor);
+    registry.watch_directory(a.to_str().unwrap()).unwrap();
+    registry.watch_directory(b.to_str().unwrap()).unwrap();
+    assert_eq!(registered_paths(&registry), vec![a.join("system.journal")]);
+
+    std::fs::remove_file(a.join("system.journal")).unwrap();
+    assert!(
+        wait_until(&registry, &mut events, |paths| paths == [target.clone()]),
+        "{:?}",
+        registered_paths(&registry)
+    );
+}
+
+/// A rescan that reaches a registered file by another route keeps the
+/// registration and its indexed time range (PR #31 review).
+#[cfg(unix)]
+#[test]
+fn rescan_by_another_route_keeps_indexed_time_range() {
+    use std::os::unix::fs::symlink;
+
+    for (real_name, link_name) in [
+        ("real", "link"),
+        ("a", "b"),
+        ("b", "a"),
+        ("m", "n"),
+        ("n", "m"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let real = root.join(real_name);
+        std::fs::create_dir_all(&real).unwrap();
+        let journal = real.join("system.journal");
+        std::fs::write(&journal, b"").unwrap();
+        symlink(&real, root.join(link_name)).unwrap();
+        let (monitor, _events) = Monitor::new().unwrap();
+        let registry = Registry::new(monitor);
+        registry.watch_directory(real.to_str().unwrap()).unwrap();
+        let file = File::from_path(&journal).unwrap();
+        registry.update_time_range(&file, Seconds(1), Seconds(2), Seconds(3), false);
+
+        registry.watch_directory(root.to_str().unwrap()).unwrap();
+        let infos = registry
+            .find_files_in_range(Seconds(0), Seconds(u32::MAX))
+            .unwrap();
+        assert_eq!(infos.len(), 1, "{real_name}/{link_name}");
+        assert!(
+            matches!(
+                infos[0].time_range,
+                journal_registry::TimeRange::Bounded { .. }
+            ),
+            "{real_name}/{link_name}: {:?} lost its time range",
+            infos[0].file.path()
         );
     }
 }

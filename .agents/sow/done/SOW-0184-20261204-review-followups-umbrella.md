@@ -393,6 +393,26 @@ Failure handling:
   resolved-path map and matches remove and rename events through it; the
   scan keeps the first route found. Codacy flagged one test closure at
   complexity 21 (limit 20); its tail-row read moved into `readNewestRow`.
+- Third bot round on 4a57878 (19 threads, 2026-12-06), implementing decision
+  13 fully:
+  - The scan keeps a route whose file name is not a symlink, because
+    `File::from_path` takes source and status from the name (a file symlink
+    `alias.journal` would register as `Source::Unknown`).
+  - Alias checks re-resolve the registered route (a retargeted symlink no
+    longer suppresses the file it used to reach).
+  - A removal under an unregistered route drops the registered file only
+    when no file exists at the resolved path any more, so a losing route or
+    a retargeted directory cannot unregister a live file.
+  - Removing a registered symlink route while its file survives rescans the
+    watched directories, so a suppressed route takes over.
+  - A rescan that reaches a registered file by another route keeps it and
+    its indexed time range.
+  - One alias helper serves the scan and events.
+  - Docs: the seed limit states the "seed plus one" reason; the unset row
+    of the options table no longer says a missing seed applies. Spec: the
+    removal and rename rules as implemented, with move-out renames tracked
+    by SOW-0185. SOW-0185 gained option trade-offs, pinned citations and its
+    decision record; SOW-0178 records the X6 reversal under its decisions.
 - Chunk 7: regression notes in SOW-0045, 0123, 0156, 0174, 0176, 0178;
   SOW-0182/0183 template repairs (SOW-0182 facts also cover files without a
   tail hint, its gate is blocked on the Go analysis rather than a
@@ -430,7 +450,14 @@ Acceptance criteria evidence:
   `rescan_keeps_files_it_cannot_inspect` (unit), and after decision 13 the
   rewritten `journal_file_reached_by_two_routes_is_registered_once` (5
   directory-name layouts; without the route map a deleted file stays
-  registered in layout m/n). Guards that pass either
+  registered in layout m/n), and in the third round, each failing with only
+  its fix disabled: `symlinked_directories_and_files_are_followed` and the
+  two-route test (file-symlink route kept), `deleting_registered_symlink_route_keeps_surviving_route`,
+  `rescan_by_another_route_keeps_indexed_time_range`, unit
+  `retargeted_route_is_not_an_alias` and
+  `removal_under_other_route_keeps_existing_file`. The renamed-alias event
+  assertion (a symlink with another name created later) was fixed in
+  4a57878 and has no separate fail-before run. Guards that pass either
   way: Rust `filtered_previous_from_past_end_recovers_damaged_tail` (#34: a
   freshly installed filter refreshes recovery first and an installed one
   answers from cached state, so no fixture reaches the unrecovered probe;
@@ -466,6 +493,10 @@ Real-use evidence:
   (`.local/sow0045-oracle/systemd-v262-build/journalctl`, `systemd 262`):
   reader hardening PASS (552 observations), directory matrix PASS, mixed
   directory 42/42, journalctl query matrix 3,590/3,590.
+- Third round (registry, docs, SOWs): registry suite passes 3 times in a
+  row; `cargo test --workspace` passes; no clippy finding on a changed
+  line; `cargo fmt --check` clean; duplication gate OK; 16 wiki pages
+  validated. Go code is unchanged in this round (CI passed it on 4a57878).
 - Decision 13 change (registry only): the registry suite passed 5 times in
   a row; clippy has no finding on the changed lines; `cargo fmt --check`
   clean; duplication gate OK; lizard reports no function over 20 in the
@@ -489,12 +520,12 @@ Reviewer findings:
      remaining watched directories, so unwatch costs a rescan; accepted,
      because watch changes are rare and correctness needs it. PR #31 round:
      dropping a vanished armed directory now takes the same path.
-  7. PR #31 round: event-time alias checks resolve candidate files with the
-     same file name only, so their cost stays proportional to same-named
-     files; scans resolve each journal file once.
   6. A subdirectory the scan cannot read is now skipped instead of failing
      the whole watch, as the Netdata plugin skips it; documented in
      `scan_journal_files`.
+  7. PR #31 round: alias checks look up the file's resolved path in the
+     registry's route map, so their cost does not grow with the number of
+     registered files; scans resolve each journal file once.
 - External reviewers were not used.
 
 Same-failure scan:

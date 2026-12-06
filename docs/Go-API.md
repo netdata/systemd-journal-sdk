@@ -519,7 +519,9 @@ keep that event verbatim; this is the same option the Rust writer uses to keep
 event times. An existing chain tail wins over the seed: its realtime comes from
 the newest chain file with entries. If that value is outside systemd's realtime
 range, the seed applies instead (zero when unset); older files are not
-consulted. Seeds at or above `2^55 - 1` are rejected; systemd accepts only realtime values below `2^55`, so
+consulted. Seeds at or above `2^55 - 1` are rejected: systemd accepts only
+realtime values below `2^55`, and the first entry may be placed at the seed
+plus one microsecond, so
 callers keep their timestamps in that range. Use lazy open when the active filename must carry
 the first event time; eager open names the file before any event exists.
 

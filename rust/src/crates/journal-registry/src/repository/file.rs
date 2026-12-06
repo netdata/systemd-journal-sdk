@@ -645,7 +645,7 @@ pub(crate) const MAX_SCAN_DEPTH: usize = 10;
 /// followed, a directory reached twice (by its resolved path) is scanned once,
 /// and recursion stops [`MAX_SCAN_DEPTH`] levels down. A journal file reached
 /// by more than one route is listed once, as systemd keys files by their
-/// resolved path, under the first route the walk finds. An unreadable entry
+/// resolved path (see [`JournalScan`] for the route kept). An unreadable entry
 /// below `path`, such as a dangling symlink, is skipped.
 pub fn scan_journal_files(path: &str) -> Result<Vec<File>> {
     Ok(scan_journal_tree(path)?.files)
@@ -653,17 +653,23 @@ pub fn scan_journal_files(path: &str) -> Result<Vec<File>> {
 
 /// The result of scanning one watched directory.
 pub(crate) struct JournalScan {
-    /// One entry per resolved journal file, under the first route found. No
-    /// route can be preferred reliably: a directory is walked once, by the
-    /// first route reaching it, and notify picks its own route for events.
+    /// One entry per resolved journal file, under the first route found whose
+    /// last component is not a symlink, else the first route found. The file
+    /// name gives the file's source and status, so a file symlink with
+    /// another name must not stand for the file. No directory route can be
+    /// preferred reliably: a directory is walked once, by the first route
+    /// reaching it, and notify picks its own route for events.
     pub(crate) files: Vec<File>,
+    /// The resolved path of every journal file found.
+    pub(crate) resolved: std::collections::HashSet<PathBuf>,
     /// Entries below the root that could not be read; files registered under
     /// them earlier are not proven gone.
     pub(crate) unreadable: Vec<PathBuf>,
 }
 
 pub(crate) fn scan_journal_tree(path: &str) -> Result<JournalScan> {
-    let mut routes: std::collections::HashMap<PathBuf, PathBuf> = std::collections::HashMap::new();
+    let mut routes: std::collections::HashMap<PathBuf, (bool, PathBuf)> =
+        std::collections::HashMap::new();
     let mut unreadable = Vec::new();
     let mut visited = std::collections::HashSet::new();
     let walk = walkdir::WalkDir::new(path)
@@ -696,13 +702,27 @@ pub(crate) fn scan_journal_tree(path: &str) -> Result<JournalScan> {
         }
         let route = entry.path().to_path_buf();
         let real = std::fs::canonicalize(&route).unwrap_or_else(|_| route.clone());
-        routes.entry(real).or_insert(route);
+        let file_symlink = entry.path_is_symlink();
+        routes
+            .entry(real)
+            .and_modify(|kept| {
+                if kept.0 && !file_symlink {
+                    *kept = (false, route.clone());
+                }
+            })
+            .or_insert((file_symlink, route));
     }
+
+    let resolved = routes.keys().cloned().collect();
 
     let mut files: Vec<File> = routes
         .into_values()
-        .filter_map(|route| File::from_path(&route))
+        .filter_map(|(_, route)| File::from_path(&route))
         .collect();
     files.sort();
-    Ok(JournalScan { files, unreadable })
+    Ok(JournalScan {
+        files,
+        resolved,
+        unreadable,
+    })
 }

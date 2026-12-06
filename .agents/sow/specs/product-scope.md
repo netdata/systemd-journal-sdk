@@ -130,12 +130,20 @@ does not claim that a particular version has been published.
   most, and the first route to reach a directory wins, as in Netdata. A
   journal file reached by more than one route is registered once, as systemd
   keys files by their resolved path
-  (`systemd/systemd @ v262` `src/libsystemd/sd-journal/sd-journal.c:1650-1656`),
-  under the first route found. No route can be preferred reliably: the walk
-  order follows the filesystem's directory order, and notify reports events
-  under a route it picks the same way. Events are therefore matched by the
-  file's resolved path: a creation under another route of a registered file
-  is ignored, and a removal or rename under any route unregisters it. A directory reached only through `..` or below that depth keeps
+  (`systemd/systemd @ v262` `src/libsystemd/sd-journal/sd-journal.c:1650-1656`).
+  A scan keeps the first route whose file name is not a symlink, because the
+  name gives the file's source and status; among directory routes it keeps
+  the first found, since the walk order follows the filesystem's directory
+  order and notify reports events under a route it picks the same way. A
+  rescan that reaches a registered file by another route keeps the
+  registration and its indexed time range. Events are matched by resolved
+  path: a creation under another route of a registered file is ignored; a
+  removal under the registered route, or under another route once the file
+  is gone, unregisters it; removing a symlink route while the file survives
+  rescans the watched directories so a remaining route takes over. Renames
+  are handled when notify reports both paths; a journal file moved out of the
+  watched tree (a rename reported with only its old path) stays registered
+  until a rescan (tracked by SOW-0185). A directory reached only through `..` or below that depth keeps
   its own notify watch. A watched directory that no longer exists is dropped
   with its files, as systemd frees a deleted journal directory; a `..` path
   is dropped only when its own removal is reported, and one recreated before
