@@ -277,18 +277,28 @@ type ExplorerProgress struct {
 	Elapsed time.Duration
 }
 
+type explorerObservedWindow struct{ after, before *uint64 }
+
+func (c *ExplorerControl) pageTime(effective, commit uint64) uint64 {
+	if c != nil && c.observedWindow != nil {
+		return commit
+	}
+	return effective
+}
+
 type ExplorerControl struct {
-	deadline      *time.Time
-	cancellation  func() bool
-	progress      func(ExplorerProgress)
-	candidateRow  func(uint64) bool
-	matchedRow    func(uint64, uint64) bool
-	sampling      *explorerSamplingState
-	progressEvery time.Duration
-	started       time.Time
-	lastProgress  time.Time
-	nextCheckRows uint64
-	stopReason    ExplorerStopReason
+	observedWindow *explorerObservedWindow
+	deadline       *time.Time
+	cancellation   func() bool
+	progress       func(ExplorerProgress)
+	candidateRow   func(uint64) bool
+	matchedRow     func(uint64, uint64) bool
+	sampling       *explorerSamplingState
+	progressEvery  time.Duration
+	started        time.Time
+	lastProgress   time.Time
+	nextCheckRows  uint64
+	stopReason     ExplorerStopReason
 }
 
 func NewExplorerControl() *ExplorerControl {
@@ -1829,19 +1839,20 @@ func (r *Reader) scanExplorerMain(query ExplorerQuery, candidates explorerCandid
 		if !accepted {
 			continue
 		}
+		pageTime := control.pageTime(effective, frame.commitRealtime)
 		recordLastRealtime(&result.Stats, frame.commitRealtime)
 		result.Stats.RowsMatched++
-		if control != nil && control.emitMatchedRow(effective, result.Stats.RowsMatched) {
+		if control != nil && control.emitMatchedRow(pageTime, result.Stats.RowsMatched) {
 			break
 		}
 		for _, valueIndex := range deferred {
 			acc.applyValue(valueIndex, &effective, &result.Stats)
 		}
 		acc.finishHistogramRow(rowID, effective, &result.Stats)
-		if err := r.pushExplorerRowIfWanted(query, result, rowPayloadMode, effective); err != nil {
+		if err := r.pushExplorerRowIfWanted(query, result, rowPayloadMode, pageTime); err != nil {
 			return err
 		}
-		if shouldStopWhenRowsFull(query, result.Rows, effective, result.Stats.RowsMatched) {
+		if shouldStopWhenRowsFull(query, result.Rows, pageTime, result.Stats.RowsMatched) {
 			break
 		}
 	}
@@ -1883,11 +1894,12 @@ func (r *Reader) scanExplorerCombined(query ExplorerQuery, candidates explorerCa
 			continue
 		}
 		recordLastRealtime(&result.Stats, frame.commitRealtime)
-		stopAfterMatched := finishCombinedExplorerRow(query, mode, acc, result, rowID, effective, deferred, control)
-		if err := r.pushExplorerRowIfWanted(query, result, rowPayloadMode, effective); err != nil {
+		pageTime := control.pageTime(effective, frame.commitRealtime)
+		stopAfterMatched := finishCombinedExplorerRow(query, mode, acc, result, rowID, effective, pageTime, deferred, control)
+		if err := r.pushExplorerRowIfWanted(query, result, rowPayloadMode, pageTime); err != nil {
 			return err
 		}
-		if stopAfterMatched || shouldStopWhenRowsFull(query, result.Rows, effective, result.Stats.RowsMatched) {
+		if stopAfterMatched || shouldStopWhenRowsFull(query, result.Rows, pageTime, result.Stats.RowsMatched) {
 			break
 		}
 	}
@@ -1903,8 +1915,8 @@ func applyCombinedSamplingIfNeeded(query ExplorerQuery, mode combinedScanMode, s
 	return applyCombinedSamplingDecision(decision, mode, result, frame)
 }
 
-func finishCombinedExplorerRow(query ExplorerQuery, mode combinedScanMode, acc *explorerAccumulator, result *ExplorerResult, rowID, effective uint64, deferred []int, control *ExplorerControl) bool {
-	stopAfterMatched := updateCombinedRowCounters(mode, result, effective, control)
+func finishCombinedExplorerRow(query ExplorerQuery, mode combinedScanMode, acc *explorerAccumulator, result *ExplorerResult, rowID, effective, pageTime uint64, deferred []int, control *ExplorerControl) bool {
+	stopAfterMatched := updateCombinedRowCounters(mode, result, pageTime, control)
 	applyCombinedDeferredValues(query, acc, result, effective, deferred)
 	if query.Histogram != nil {
 		acc.finishHistogramRow(rowID, effective, &result.Stats)
@@ -1964,7 +1976,7 @@ func (r *Reader) scanExplorerFacet(query ExplorerQuery, candidates explorerCandi
 		if err != nil {
 			return err
 		}
-		if _, accepted := acceptedEffectiveRealtime(query, scan, frame.commitRealtime, stats, nil); !accepted {
+		if _, accepted := acceptedEffectiveRealtime(query, scan, frame.commitRealtime, stats, control); !accepted {
 			continue
 		}
 		recordLastRealtime(stats, frame.commitRealtime)
@@ -2248,7 +2260,10 @@ func handleRowValueClass(valueIndex int, acc *explorerAccumulator, rowID uint64,
 func acceptedEffectiveRealtime(query ExplorerQuery, scan rowScan, commitRealtime uint64, stats *ExplorerStats, control *ExplorerControl) (uint64, bool) {
 	effective := effectiveRealtimeFromScan(scan.timestamp, commitRealtime)
 	recordSourceRealtimeDelta(stats, scan.timestamp, commitRealtime)
-	_ = control
+	if control != nil && control.observedWindow != nil {
+		query.AfterRealtimeUsec = control.observedWindow.after
+		query.BeforeRealtimeUsec = control.observedWindow.before
+	}
 	return effective, timestampInRange(query, effective) && !rowRejectedByFTS(query, scan)
 }
 

@@ -300,6 +300,7 @@ pub struct ExplorerProgress {
 }
 
 pub struct ExplorerControl<'a> {
+    pub(crate) observed_window: Option<(Option<u64>, Option<u64>)>,
     deadline: Option<Instant>,
     cancellation: Option<&'a dyn Fn() -> bool>,
     progress: Option<&'a mut dyn FnMut(ExplorerProgress)>,
@@ -317,6 +318,7 @@ impl<'a> ExplorerControl<'a> {
     pub fn new() -> Self {
         let now = Instant::now();
         Self {
+            observed_window: None,
             deadline: None,
             cancellation: None,
             progress: None,
@@ -1588,9 +1590,14 @@ impl FileReader {
     ) -> Option<u64> {
         let effective_realtime = effective_realtime_from_scan(scan.timestamp, commit_realtime);
         record_source_realtime_delta(stats, scan.timestamp, commit_realtime);
-        let _ = control;
-        (timestamp_in_range(query, effective_realtime) && !row_rejected_by_fts(query, scan))
-            .then_some(effective_realtime)
+        let in_window = match control.and_then(|c| c.observed_window) {
+            Some((after, before)) => {
+                after.is_none_or(|v| effective_realtime >= v)
+                    && before.is_none_or(|v| effective_realtime <= v)
+            }
+            None => timestamp_in_range(query, effective_realtime),
+        };
+        (in_window && !row_rejected_by_fts(query, scan)).then_some(effective_realtime)
     }
 
     fn push_explorer_row_if_wanted(
@@ -1619,14 +1626,14 @@ impl FileReader {
         scanned: MainScannedRow<'_>,
         control: Option<&mut ExplorerControl<'_>>,
     ) -> Result<bool> {
+        let page_time = scanned.page_time(control.as_deref());
         if query.debug_collect_column_fields_by_row_traversal {
             result.column_fields.extend(scanned.scan.column_fields);
         }
         record_last_realtime(&mut result.stats, scanned.commit_realtime);
         result.stats.rows_matched = result.stats.rows_matched.saturating_add(1);
-        let stop_after_matched_row = control.is_some_and(|control| {
-            control.emit_matched_row(scanned.effective_realtime, result.stats.rows_matched)
-        });
+        let stop_after_matched_row = control
+            .is_some_and(|control| control.emit_matched_row(page_time, result.stats.rows_matched));
         for value_index in scanned.deferred_values {
             accumulator.apply_value(
                 *value_index,
@@ -1639,17 +1646,12 @@ impl FileReader {
             scanned.effective_realtime,
             &mut result.stats,
         );
-        self.push_explorer_row_if_wanted(
-            query,
-            result,
-            row_payload_mode,
-            scanned.effective_realtime,
-        )?;
+        self.push_explorer_row_if_wanted(query, result, row_payload_mode, page_time)?;
         Ok(stop_after_matched_row
             || should_stop_when_rows_full(
                 query,
                 &result.rows,
-                scanned.effective_realtime,
+                page_time,
                 result.stats.rows_matched,
             ))
     }
@@ -1775,16 +1777,13 @@ impl FileReader {
         scanned: MainScannedRow<'_>,
         control: Option<&mut ExplorerControl<'_>>,
     ) -> Result<bool> {
+        let page_time = scanned.page_time(control.as_deref());
         if query.debug_collect_column_fields_by_row_traversal {
             result.column_fields.extend(scanned.scan.column_fields);
         }
         record_last_realtime(&mut result.stats, scanned.commit_realtime);
-        let stop_after_matched_row = update_combined_matched_stats(
-            &mut result.stats,
-            mode,
-            scanned.effective_realtime,
-            control,
-        );
+        let stop_after_matched_row =
+            update_combined_matched_stats(&mut result.stats, mode, page_time, control);
         let value_realtime = query
             .histogram
             .is_some()
@@ -1802,17 +1801,12 @@ impl FileReader {
         if mode.include_facets {
             accumulator.finish_facet_row(scanned.row_id, &mut result.stats);
         }
-        self.push_explorer_row_if_wanted(
-            query,
-            result,
-            row_payload_mode,
-            scanned.effective_realtime,
-        )?;
+        self.push_explorer_row_if_wanted(query, result, row_payload_mode, page_time)?;
         Ok(stop_after_matched_row
             || should_stop_when_rows_full(
                 query,
                 &result.rows,
-                scanned.effective_realtime,
+                page_time,
                 result.stats.rows_matched,
             ))
     }
@@ -1997,8 +1991,14 @@ impl FileReader {
             } else {
                 self.scan_current_row(query, accumulator, row_id, ScanApply::Immediate, stats)?
             };
-            if Self::accepted_effective_realtime(query, &scan, frame.commit_realtime, stats, None)
-                .is_none()
+            if Self::accepted_effective_realtime(
+                query,
+                &scan,
+                frame.commit_realtime,
+                stats,
+                control.as_deref_mut(),
+            )
+            .is_none()
             {
                 continue;
             }
@@ -2174,6 +2174,15 @@ struct MainScannedRow<'a> {
     effective_realtime: u64,
     scan: RowScan,
     deferred_values: &'a [usize],
+}
+impl MainScannedRow<'_> {
+    fn page_time(&self, control: Option<&ExplorerControl<'_>>) -> u64 {
+        if control.is_some_and(|c| c.observed_window.is_some()) {
+            self.commit_realtime
+        } else {
+            self.effective_realtime
+        }
+    }
 }
 
 struct RowScanState {
@@ -3162,7 +3171,7 @@ fn split_payload_bytes(payload: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((&payload[..eq], &payload[eq + 1..]))
 }
 
-fn parse_source_realtime(value: &[u8]) -> Option<u64> {
+pub(crate) fn parse_source_realtime(value: &[u8]) -> Option<u64> {
     std::str::from_utf8(value).ok()?.parse().ok()
 }
 
@@ -3170,7 +3179,10 @@ fn parse_source_realtime(value: &[u8]) -> Option<u64> {
 /// `_SOURCE_REALTIME_TIMESTAMP` earlier than the commit time wins. The
 /// journalctl rewrites follow systemd's display rule instead; the two
 /// contracts differ on purpose, so do not merge them.
-fn effective_realtime_from_scan(source_realtime: Option<u64>, commit_realtime: u64) -> u64 {
+pub(crate) fn effective_realtime_from_scan(
+    source_realtime: Option<u64>,
+    commit_realtime: u64,
+) -> u64 {
     match source_realtime {
         Some(source_realtime) if source_realtime != 0 && source_realtime < commit_realtime => {
             source_realtime

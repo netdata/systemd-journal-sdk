@@ -268,6 +268,7 @@ impl NetdataFunctionProfile for SystemdJournalPluginProfile {
 
 #[derive(Debug, Clone)]
 pub struct NetdataJournalFunction<P = SystemdJournalProfile> {
+    observed_time_paging: bool,
     config: NetdataFunctionConfig,
     profile: P,
 }
@@ -340,6 +341,7 @@ impl Default for NetdataFunctionRunOptions<'_> {
 impl NetdataJournalFunction<SystemdJournalProfile> {
     pub fn systemd_journal() -> Self {
         Self {
+            observed_time_paging: false,
             config: NetdataFunctionConfig::systemd_journal(),
             profile: SystemdJournalProfile,
         }
@@ -349,6 +351,7 @@ impl NetdataJournalFunction<SystemdJournalProfile> {
 impl NetdataJournalFunction<SystemdJournalPluginProfile> {
     pub fn systemd_journal_plugin_compatible() -> Self {
         Self {
+            observed_time_paging: false,
             config: NetdataFunctionConfig::systemd_journal(),
             profile: SystemdJournalPluginProfile,
         }
@@ -366,7 +369,17 @@ where
         if config.source_selector_help.is_empty() {
             config.source_selector_help = DEFAULT_SOURCE_SELECTOR_HELP.to_string();
         }
-        Self { config, profile }
+        Self {
+            config,
+            profile,
+            observed_time_paging: false,
+        }
+    }
+
+    /// Select by observed time and page by unique journal time in one Log chain.
+    pub fn with_observed_time_paging(mut self) -> Self {
+        self.observed_time_paging = true;
+        self
     }
 
     pub fn run_directory_request_json(&self, directory: &Path, request: &Value) -> Result<Value> {
@@ -383,7 +396,7 @@ where
         request: &Value,
         mut options: NetdataFunctionRunOptions<'_>,
     ) -> Result<Value> {
-        let request = NetdataRequest::parse(request, &self.config)?;
+        let request = NetdataRequest::parse_mode(request, &self.config, self.observed_time_paging)?;
         let collection = collect_journal_files(directory)?;
         let paths = collection.files;
         if request.info {
@@ -578,6 +591,10 @@ where
             emit_explorer_progress(options, combined, explorer_progress, progress);
         };
         let mut control = ExplorerControl::new();
+        if request.observed_time_paging {
+            control.observed_window =
+                Some((request.after_realtime_usec, request.before_realtime_usec));
+        }
         control.set_deadline(deadline);
         control.set_cancellation_callback(cancellation_callback);
         control.set_progress_interval(progress_interval);
@@ -621,7 +638,7 @@ where
             "pagination": {
                 "enabled": true,
                 "key": "anchor",
-                "column": "timestamp",
+                "column": pagination_column(self.observed_time_paging),
                 "units": "timestamp_usec",
             },
             "status": 200,
@@ -775,6 +792,9 @@ where
         column_fields: &BTreeSet<String>,
     ) -> Columns {
         let mut order = vec!["timestamp".to_string(), "rowOptions".to_string()];
+        if self.observed_time_paging {
+            push_unique(&mut order, pagination_column(true));
+        }
         push_unique_many(&mut order, &self.config.default_view_keys);
         push_unique_many(&mut order, &string_fields(reportable_facet_fields));
         if let Some(histogram) = &request.histogram {
@@ -799,7 +819,15 @@ where
 
         let mut map = Map::new();
         for (index, key) in order.iter().enumerate() {
-            map.insert(key.clone(), column_metadata(key, index));
+            let mut metadata = column_metadata(key, index);
+            if self.observed_time_paging && (key == "timestamp" || key == pagination_column(true)) {
+                let cursor = key == pagination_column(true);
+                metadata["unique_key"] = Value::from(cursor);
+                if cursor {
+                    metadata["type"] = Value::from("integer");
+                }
+            }
+            map.insert(key.clone(), metadata);
         }
         Columns { order, map }
     }
@@ -821,6 +849,17 @@ where
                 let mut row = Vec::with_capacity(column_order.len());
                 for column in column_order {
                     let value = match column.as_str() {
+                        "timestamp" if self.observed_time_paging => {
+                            let source = first_value(&fields, "_SOURCE_REALTIME_TIMESTAMP")
+                                .and_then(crate::explorer::parse_source_realtime);
+                            Value::from(crate::explorer::effective_realtime_from_scan(
+                                source,
+                                located.row.realtime_usec,
+                            ))
+                        }
+                        "journal_timestamp" if self.observed_time_paging => {
+                            Value::from(located.row.realtime_usec)
+                        }
                         "timestamp" => Value::from(located.row.realtime_usec),
                         "rowOptions" => self.profile.row_options(&fields),
                         field => first_value(&fields, field)
@@ -1383,6 +1422,7 @@ fn now_unix_seconds() -> u64 {
 
 #[derive(Debug, Clone)]
 struct NetdataRequest {
+    observed_time_paging: bool,
     info: bool,
     echo: Value,
     after_realtime_usec: Option<u64>,
@@ -1406,7 +1446,15 @@ struct NetdataRequest {
 }
 
 impl NetdataRequest {
+    #[cfg(test)]
     fn parse(value: &Value, config: &NetdataFunctionConfig) -> Result<Self> {
+        Self::parse_mode(value, config, false)
+    }
+    fn parse_mode(
+        value: &Value,
+        config: &NetdataFunctionConfig,
+        observed_time_paging: bool,
+    ) -> Result<Self> {
         let object = value.as_object().ok_or_else(|| {
             SdkError::InvalidPath("Netdata function request must be a JSON object".to_string())
         })?;
@@ -1416,6 +1464,26 @@ impl NetdataRequest {
         let before = get_i64(object, "before");
         let (after_realtime_usec, before_realtime_usec) =
             normalize_time_window(now_seconds, after, before);
+        let (after_realtime_usec, before_realtime_usec) = match (after, before) {
+            (Some(a), Some(b))
+                if observed_time_paging
+                    && a > API_RELATIVE_TIME_MAX_SECONDS
+                    && b > API_RELATIVE_TIME_MAX_SECONDS =>
+            {
+                let (a, b) = (a as u64, b as u64);
+                let lo = normalize_timestamp_to_usec(a);
+                let hi = normalize_timestamp_to_usec_with_rounding(b, true);
+                if lo <= hi {
+                    (Some(lo), Some(hi))
+                } else {
+                    (
+                        Some(normalize_timestamp_to_usec(b)),
+                        Some(normalize_timestamp_to_usec_with_rounding(a, true)),
+                    )
+                }
+            }
+            _ => (after_realtime_usec, before_realtime_usec),
+        };
         let direction = request_direction(object);
         let if_modified_since_usec = get_u64(object, "if_modified_since").unwrap_or_default();
         let data_only = get_bool(object, "data_only").unwrap_or(false);
@@ -1426,8 +1494,16 @@ impl NetdataRequest {
             object,
             tail,
             direction,
-            after_realtime_usec,
-            before_realtime_usec,
+            if observed_time_paging {
+                None
+            } else {
+                after_realtime_usec
+            },
+            if observed_time_paging {
+                None
+            } else {
+                before_realtime_usec
+            },
         );
         let requested_limit = request_limit(object);
         let limit = requested_limit.max(2);
@@ -1461,9 +1537,14 @@ impl NetdataRequest {
             histogram: requested_histogram.as_deref(),
             query: requested_query.as_deref(),
         };
-        let echo = normalized_request_echo(&echo_input);
+        let mut echo = normalized_request_echo(&echo_input);
+        if observed_time_paging {
+            echo["after_usec"] = json!(after_realtime_usec);
+            echo["before_usec"] = json!(before_realtime_usec);
+        }
 
         Ok(Self {
+            observed_time_paging,
             info,
             echo,
             after_realtime_usec,
@@ -1537,7 +1618,8 @@ impl NetdataRequest {
         } else {
             self.anchor
         };
-        let sampling = (analysis_enabled
+        let sampling = (!self.observed_time_paging
+            && analysis_enabled
             && self.sampling != 0
             && matched_files != 0
             && after_realtime_usec.is_some()
@@ -1586,6 +1668,33 @@ impl NetdataRequest {
                 file_entries: messages_in_file,
             }
         });
+        let (after_realtime_usec, before_realtime_usec, anchor, slack) =
+            if self.observed_time_paging {
+                // Effective observation time cannot exceed commit time. A delayed
+                // commit can match even when the file begins after the incident.
+                if tail_anchor || self.direction == Direction::Forward {
+                    (
+                        tail_after_realtime_bound(self.after_realtime_usec, self.anchor),
+                        None,
+                        ExplorerAnchor::Auto,
+                        0,
+                    )
+                } else {
+                    (
+                        self.after_realtime_usec,
+                        before_realtime_bound_excluding_anchor(None, self.anchor),
+                        ExplorerAnchor::Auto,
+                        0,
+                    )
+                }
+            } else {
+                (
+                    after_realtime_usec,
+                    before_realtime_usec,
+                    anchor,
+                    normalize_journal_vs_realtime_delta_usec(realtime_slack_usec),
+                )
+            };
         ExplorerQuery {
             after_realtime_usec,
             before_realtime_usec,
@@ -1612,7 +1721,7 @@ impl NetdataRequest {
             field_mode: ExplorerFieldMode::FirstValue,
             exclude_facet_field_filters: self.distinct_filter_fields() > 1,
             use_source_realtime: true,
-            realtime_slack_usec: normalize_journal_vs_realtime_delta_usec(realtime_slack_usec),
+            realtime_slack_usec: slack,
             stop_when_rows_full: self.data_only && !tail_anchor,
             stop_when_rows_full_check_every: DATA_ONLY_CHECK_EVERY_ROWS,
             sampling,
@@ -2455,6 +2564,14 @@ struct QueryResponseArtifacts {
     items: Value,
 }
 
+fn pagination_column(observed_time_paging: bool) -> &'static str {
+    if observed_time_paging {
+        "journal_timestamp"
+    } else {
+        "timestamp"
+    }
+}
+
 fn base_query_response(
     request: &NetdataRequest,
     combined: &CombinedResult,
@@ -2476,7 +2593,7 @@ fn base_query_response(
         "pagination": {
             "enabled": true,
             "key": "anchor",
-            "column": "timestamp",
+            "column": pagination_column(request.observed_time_paging),
             "units": "timestamp_usec",
         },
         "columns": &artifacts.columns.map,
@@ -2973,9 +3090,10 @@ fn journal_file_order_may_overlap_request(
     {
         return false;
     }
-    if request
-        .before_realtime_usec
-        .is_some_and(|before| first > before)
+    if !request.observed_time_paging
+        && request
+            .before_realtime_usec
+            .is_some_and(|before| first > before)
     {
         return false;
     }
@@ -6849,6 +6967,82 @@ mod tests {
                 cursor: cursor.to_string(),
                 payloads: Vec::new(),
             },
+        }
+    }
+
+    #[test]
+    fn observed_time_window_and_bidirectional_paging_across_files() {
+        let directory = TempDir::new().unwrap();
+        let second = 1_755_000_000u64;
+        let end = (second + 1) * 1_000_000 - 1;
+        let events = [
+            (end - 1, end - 1),
+            (end, end),
+            (end + 1, end),
+            (end + 2, end + 1),
+            (end + 240_000_000, end),
+        ];
+        for (i, (commit, source)) in events.into_iter().enumerate() {
+            write_source_realtime_delta_journal(
+                directory.path(),
+                &format!("part{i}.journal"),
+                commit,
+                source,
+            );
+        }
+        let function = NetdataJournalFunction::systemd_journal_plugin_compatible();
+        let info = |f: &NetdataJournalFunction<SystemdJournalPluginProfile>| {
+            f.run_directory_request_json(directory.path(), &json!({"info":true}))
+                .unwrap()
+        };
+        assert_eq!(info(&function)["pagination"]["column"], "timestamp");
+        let function = function.with_observed_time_paging();
+        let info = info(&function);
+        let key = info["pagination"]["column"].as_str().unwrap();
+        assert_ne!(key, "timestamp");
+        let point = function
+            .run_directory_request_json(directory.path(), &json!({"after":end,"before":end}))
+            .unwrap();
+        assert_eq!(
+            response_column_u64s(&point, key),
+            [events[4].0, events[2].0, events[1].0]
+        );
+        let tail = function.run_directory_request_json(directory.path(), &json!({"after":second,"before":second,"data_only":true,"tail":true,"anchor":end+1,"if_modified_since":end+1})).unwrap();
+        assert_eq!(response_column_u64s(&tail, key), [events[4].0]);
+        for direction in ["forward", "backward"] {
+            let mut query = json!({"after": second-1,"before":second,"direction":direction,"last":2,"histogram":"SERVICE","facets":["SERVICE"]});
+            let mut found = Vec::new();
+            for page in 0..4 {
+                let response = function
+                    .run_directory_request_json(directory.path(), &query)
+                    .unwrap();
+                assert_eq!(response["pagination"]["column"], key);
+                if page == 0 {
+                    assert_eq!(response_histogram_total(&response, "histogram", "delta"), 4);
+                    assert_eq!(
+                        response_facet_count(&response, "facets", "SERVICE", "delta"),
+                        4
+                    );
+                }
+                let anchors = response_column_u64s(&response, key);
+                if anchors.is_empty() {
+                    break;
+                }
+                let times = response_column_u64s(&response, "timestamp");
+                found.extend(anchors.iter().copied().zip(times));
+                query["anchor"] = json!(if direction == "forward" {
+                    anchors[0]
+                } else {
+                    *anchors.last().unwrap()
+                });
+                query["data_only"] = json!(true);
+            }
+            found.sort_unstable();
+            assert_eq!(
+                found,
+                [events[0], events[1], events[2], events[4]],
+                "{direction}"
+            );
         }
     }
 

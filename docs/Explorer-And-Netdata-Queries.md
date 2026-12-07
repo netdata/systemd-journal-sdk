@@ -125,3 +125,25 @@ Netdata UI: `summary`, `totals`, `result`, `db`, `view`, and `agents`.
 selected time window has no values for the histogram field.
 
 The generic SDK Explorer stays separate from Netdata-specific response shaping.
+
+### Paging a single application journal by observed time
+
+Use Go `WithObservedTimePaging()` or Rust `with_observed_time_paging()` on the
+Netdata Logs function for a directory containing a single SDK Log chain. Its
+entry realtime must be unique across the active file and all archives. Supply
+the observed microsecond as `_SOURCE_REALTIME_TIMESTAMP` when writing. The
+SDK uses that value when it is positive and precedes commit time. Otherwise it
+uses commit time.
+
+The incident window, displayed `timestamp`, facets and histogram use the
+observed time. For absolute incident bounds, seconds include the entire boundary second and microseconds are inclusive. The normalized request reports both bounds as `after_usec` and `before_usec`. Page order and row identity use the hidden `journal_timestamp`
+column. Read the column name from `pagination.column` and return its value
+unchanged as the exclusive `anchor`. Continue using the same incident bounds
+when the cursor falls beyond the end of the selected second. Both page
+directions can return several rows with the same displayed timestamp.
+
+Exact counts disable sampling. A later file can contain delayed entries for
+an older incident, so a historical query may read newer files until it reaches
+a page limit, deadline, or the end of the journal. Keep the journal retention
+bounded. The default systemd-compatible function continues to page by
+`timestamp` and uses its existing source-time slack and sampling.

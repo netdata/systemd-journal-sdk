@@ -2,6 +2,10 @@
 
 Last updated: 2026-11-08
 
+## Completed SDK query work
+
+SOW-0185 delivered opt-in exact observed time and stable Logs pagination in Go and Rust.
+
 ## Backlog Order
 
 The user decided on 2026-10-31 to fix all open SOWs rather than close

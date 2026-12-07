@@ -946,6 +946,10 @@ SDK column-catalog policy:
   facet key, so it must not advertise a range filter. Time selection and paging
   remain available through `has_history`, the `after`/`before` parameters, and
   timestamp anchor pagination.
+- An application reading one SDK Log chain can opt into observed-time paging.
+  This uses source time for the inclusive window and histogram, keeps displayed
+  ties and advertises the unique journal realtime as its numeric page cursor.
+  See `docs/Explorer-And-Netdata-Queries.md` for the producer contract and scan cost.
 
 Full analysis adds:
 
