@@ -38,6 +38,42 @@ struct Repository {
     /// is registered under the first one found, while notify may report it
     /// under another, so events are matched through this map.
     routes: HashMap<PathBuf, File>,
+    /// Identity of each registered file when it was registered, to tell a
+    /// replacement at the same path from the file that was indexed.
+    identities: HashMap<File, FileIdentity>,
+}
+
+/// Which file a path leads to: device, inode and, where the platform reports
+/// it, creation time (an inode number can be reused after a delete).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    created: Option<std::time::SystemTime>,
+}
+
+impl FileIdentity {
+    fn of(path: &Path) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Some(Self {
+                dev: metadata.dev(),
+                ino: metadata.ino(),
+                created: metadata.created().ok(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            // Without an inode, only the creation time can tell files apart.
+            metadata.created().ok().map(|created| Self {
+                created: Some(created),
+            })
+        }
+    }
 }
 
 impl Repository {
@@ -47,6 +83,7 @@ impl Repository {
             base: BaseRepository::default(),
             file_metadata: HashMap::default(),
             routes: HashMap::default(),
+            identities: HashMap::default(),
         }
     }
 
@@ -61,6 +98,9 @@ impl Repository {
         if let Ok(real) = std::fs::canonicalize(file.as_path()) {
             self.routes.insert(real, file.clone());
         }
+        if let Some(identity) = FileIdentity::of(file.as_path()) {
+            self.identities.insert(file.clone(), identity);
+        }
         self.file_metadata.insert(file, file_info);
 
         Ok(())
@@ -71,28 +111,63 @@ impl Repository {
         self.base.remove(file)?;
         self.file_metadata.remove(file);
         self.routes.retain(|_, registered| registered != file);
+        self.identities.remove(file);
         Ok(())
     }
 
+    /// Whether the file now at a registered path is not the one registered
+    /// there. Unknown identities count as unchanged.
+    fn replaced(&self, file: &File) -> bool {
+        self.identities.get(file).is_some_and(|registered| {
+            FileIdentity::of(file.as_path()).is_some_and(|now| &now != registered)
+        })
+    }
+
+    /// Re-registers routes through a symlink that now lead to another file,
+    /// so a retargeted route does not keep the old file's indexed time range.
+    /// A route whose new target another registration already reaches is
+    /// dropped. Only routes that differ from their recorded resolution can
+    /// have moved, so only those are resolved.
+    fn refresh_retargeted(&mut self) {
+        let moved: Vec<File> = self
+            .routes
+            .iter()
+            .filter(|(recorded, file)| recorded.as_path() != file.as_path())
+            .filter(|(recorded, file)| {
+                std::fs::canonicalize(file.as_path()).is_ok_and(|now| now != **recorded)
+            })
+            .map(|(_, file)| file.clone())
+            .collect();
+        for file in &moved {
+            info!("registered route now leads elsewhere: {:?}", file.path());
+            if let Err(e) = self.remove(file) {
+                error!("failed to remove retargeted file: {}", e);
+            }
+        }
+        for file in moved {
+            let reached = std::fs::canonicalize(file.as_path())
+                .is_ok_and(|now| self.routes.contains_key(&now));
+            if reached {
+                continue;
+            }
+            if let Err(e) = self.insert(file) {
+                error!("failed to insert retargeted file: {}", e);
+            }
+        }
+    }
+
     /// Whether `path` is another route to a registered journal file. The
-    /// registered routes are resolved again, because a symlink on them may
-    /// have been retargeted since they were recorded: a route recorded under
-    /// another target can now lead to `path`. Only routes that differ from
-    /// their recorded resolution can have moved, so only those are rechecked.
+    /// registered route is resolved again, because a symlink on it may have
+    /// been retargeted since it was recorded; routes retargeted to `path` are
+    /// re-recorded by `refresh_retargeted` before this check.
     fn is_alias(&self, path: &Path) -> bool {
         let Ok(real) = std::fs::canonicalize(path) else {
             return false;
         };
-        let leads_here = |registered: &File| {
+        let alias = self.routes.get(&real).is_some_and(|registered| {
             registered.as_path() != path
                 && std::fs::canonicalize(registered.as_path()).is_ok_and(|now| now == real)
-        };
-        let alias = self.routes.get(&real).is_some_and(leads_here)
-            || self.routes.iter().any(|(recorded, registered)| {
-                *recorded != real
-                    && recorded.as_path() != registered.as_path()
-                    && leads_here(registered)
-            });
+        });
         if alias {
             trace!("{:?} is already registered by another route", path);
         }
@@ -109,9 +184,10 @@ impl Repository {
 
     /// The registered file a removal reported for `path` refers to: the file
     /// itself, or the route it was registered under. The file is gone, so its
-    /// directory is resolved instead; if a file still exists at the resolved
-    /// path, the event is about another route (or the directory was
-    /// retargeted since), and the registered file stays.
+    /// directory is resolved instead. If a file exists at the resolved path
+    /// again, the registered file goes only when that is a different file (a
+    /// replacement must be indexed on its own); the same file means the event
+    /// is about another route, or the directory was retargeted since.
     fn registered_route(&self, path: &Path) -> Option<File> {
         let file = File::from_path(path)?;
         if self.file_metadata.contains_key(&file) {
@@ -120,10 +196,11 @@ impl Repository {
         let real = std::fs::canonicalize(path.parent()?)
             .ok()?
             .join(path.file_name()?);
-        if std::fs::symlink_metadata(&real).is_ok() {
+        let registered = self.routes.get(&real)?;
+        if std::fs::symlink_metadata(&real).is_ok() && !self.replaced(registered) {
             return None;
         }
-        self.routes.get(&real).cloned()
+        Some(registered.clone())
     }
 
     /// Keep only the files for which `keep` returns true
@@ -132,6 +209,8 @@ impl Repository {
         self.file_metadata.retain(|file, _| keep(file));
         let registered = &self.file_metadata;
         self.routes.retain(|_, file| registered.contains_key(file));
+        self.identities
+            .retain(|file, _| registered.contains_key(file));
     }
 
     /// Find files in a time range
@@ -440,6 +519,7 @@ impl RegistryInner {
         let files = scan.files;
         info!("found {} journal files in {}", files.len(), dir);
 
+        self.repository.refresh_retargeted();
         let found: HashSet<&str> = files.iter().map(File::path).collect();
         // Files under a watched directory this scan cannot reach (behind a
         // symlink, `..` or an unreadable component) belong to that directory's
@@ -471,12 +551,22 @@ impl RegistryInner {
             })
             .map(|(_, file)| file.clone())
             .collect();
+        // A file replaced at its registered path is registered again below,
+        // so the replacement does not keep the old file's time range.
+        let replaced: HashSet<File> = self
+            .repository
+            .file_metadata
+            .keys()
+            .filter(|file| file.as_path().starts_with(dir) && self.repository.replaced(file))
+            .cloned()
+            .collect();
         self.repository.retain_files(|file| {
             let path = file.as_path();
             !path.starts_with(dir)
-                || found.contains(file.path())
-                || rerouted.contains(file)
-                || unreached.iter().any(|other| path.starts_with(other))
+                || (!replaced.contains(file)
+                    && (found.contains(file.path())
+                        || rerouted.contains(file)
+                        || unreached.iter().any(|other| path.starts_with(other))))
         });
         drop(found);
 
@@ -734,9 +824,11 @@ impl Registry {
         }
         trace!("adding file to repository: {:?}", path);
         let Some(file) = File::from_path(path) else {
+            Self::refresh_if_symlink(inner, path);
             warn!("path is not a valid journal file: {:?}", path);
             return;
         };
+        inner.repository.refresh_retargeted();
         if inner.repository.is_alias(path) {
             return;
         }
@@ -767,6 +859,14 @@ impl Registry {
         }
     }
 
+    /// A symlink created inside a watched tree may retarget a registered
+    /// route (`ln -sfn` replaces it by a rename).
+    fn refresh_if_symlink(inner: &mut RegistryInner, path: &Path) {
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+            inner.repository.refresh_retargeted();
+        }
+    }
+
     fn process_rename_event(inner: &mut RegistryInner, paths: &[PathBuf]) {
         let Some((old_path, new_path)) = paths.first().zip(paths.get(1)) else {
             error!("rename event with unexpected path count: {:#?}", paths);
@@ -792,8 +892,10 @@ impl Registry {
             return;
         }
         let Some(new_file) = File::from_path(new_path) else {
+            Self::refresh_if_symlink(inner, new_path);
             return;
         };
+        inner.repository.refresh_retargeted();
         if inner.repository.is_alias(new_path) {
             return;
         }
@@ -926,11 +1028,10 @@ mod tests {
         assert_eq!(registered(&inner), vec![in_q, in_p]);
     }
 
-    /// A registered route whose symlink was retargeted no longer suppresses
-    /// the file it used to reach (PR #31 review).
+    /// Directories `a` and `b`, each holding `system.journal`, and `link`
+    /// pointing to `a`.
     #[cfg(unix)]
-    #[test]
-    fn retargeted_route_is_not_an_alias() {
+    fn two_targets() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
         let dir = tempfile::TempDir::new().unwrap();
         let a = dir.path().join("a");
         let b = dir.path().join("b");
@@ -940,16 +1041,104 @@ mod tests {
         std::fs::write(b.join("system.journal"), b"").unwrap();
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&a, &link).unwrap();
+        (dir, a, b, link)
+    }
+
+    /// Point `link` at `target` instead.
+    #[cfg(unix)]
+    fn retarget(link: &Path, target: &Path) {
+        std::fs::remove_file(link).unwrap();
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    /// A registered route whose symlink was retargeted no longer suppresses
+    /// the file it used to reach (PR #31 review).
+    #[cfg(unix)]
+    #[test]
+    fn retargeted_route_is_not_an_alias() {
+        let (_dir, a, b, link) = two_targets();
 
         let mut repository = Repository::new();
         repository
             .insert(File::from_path(&link.join("system.journal")).unwrap())
             .unwrap();
         assert!(repository.is_alias(&a.join("system.journal")));
-        std::fs::remove_file(&link).unwrap();
-        std::os::unix::fs::symlink(&b, &link).unwrap();
+        retarget(&link, &b);
         assert!(!repository.is_alias(&a.join("system.journal")));
+    }
+
+    fn bounded(file: &File) -> FileInfo {
+        FileInfo {
+            file: file.clone(),
+            time_range: TimeRange::Bounded {
+                start: Seconds(1),
+                end: Seconds(2),
+                indexed_at: Seconds(3),
+            },
+        }
+    }
+
+    /// A retargeted route is registered again with a fresh time range, and
+    /// then suppresses the new target's file (PR #31 review, decision 14).
+    #[cfg(unix)]
+    #[test]
+    fn retargeted_route_is_registered_again() {
+        let (_dir, a, b, link) = two_targets();
+        let file = File::from_path(&link.join("system.journal")).unwrap();
+
+        let mut repository = Repository::new();
+        repository.insert(file.clone()).unwrap();
+        repository.update_file_info(bounded(&file));
+        retarget(&link, &b);
+        repository.refresh_retargeted();
+
+        assert!(matches!(
+            repository.file_metadata[&file].time_range,
+            TimeRange::Unknown
+        ));
         assert!(repository.is_alias(&b.join("system.journal")));
+        assert!(!repository.is_alias(&a.join("system.journal")));
+    }
+
+    /// A route retargeted to a file another registration already reaches is
+    /// dropped instead of registering that file twice.
+    #[cfg(unix)]
+    #[test]
+    fn route_retargeted_to_registered_file_is_dropped() {
+        let (_dir, _a, b, link) = two_targets();
+        let direct = File::from_path(&b.join("system.journal")).unwrap();
+
+        let mut repository = Repository::new();
+        repository
+            .insert(File::from_path(&link.join("system.journal")).unwrap())
+            .unwrap();
+        repository.insert(direct.clone()).unwrap();
+        retarget(&link, &b);
+        repository.refresh_retargeted();
+
+        assert_eq!(
+            repository.file_metadata.keys().collect::<Vec<_>>(),
+            vec![&direct]
+        );
+    }
+
+    /// A file replaced at the resolved path of a registered route drops that
+    /// registration when the removal arrives under another route, so the
+    /// replacement is indexed on its own (PR #31 review, decision 15).
+    #[cfg(unix)]
+    #[test]
+    fn replaced_file_drops_registration_under_other_route() {
+        let (_dir, a, _b, link) = two_targets();
+        let journal = a.join("system.journal");
+        let file = File::from_path(&link.join("system.journal")).unwrap();
+
+        let mut repository = Repository::new();
+        repository.insert(file.clone()).unwrap();
+        assert_eq!(repository.registered_route(&journal), None);
+        let replacement = a.join("replacement.tmp");
+        std::fs::write(&replacement, b"").unwrap();
+        std::fs::rename(&replacement, &journal).unwrap();
+        assert_eq!(repository.registered_route(&journal), Some(file));
     }
 
     /// A removal reported under an unregistered route does not drop the

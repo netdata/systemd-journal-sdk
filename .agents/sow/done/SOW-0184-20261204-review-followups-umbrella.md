@@ -4,7 +4,7 @@
 
 Status: completed
 
-Sub-state: reopened 2026-12-05 for the PR #31 review round (decisions 8-12 below); reopened again 2026-12-06 for decision 13 after CI failed, and completed the same day; ships as one pull request.
+Sub-state: reopened 2026-12-05 for the PR #31 review round (decisions 8-12 below); reopened again 2026-12-06 for decision 13 after CI failed, and completed the same day; reopened 2026-12-07 for decisions 14-15 from the fourth bot round, and completed the same day; ships as one pull request.
 
 ## Requirements
 
@@ -279,6 +279,27 @@ each verified against the code; systemd v262 and the Netdata plugin at
     10 is withdrawn, because neither the scan (directory first-visit-wins,
     decision 11) nor notify can guarantee it. Before this PR the same
     layout registered the file twice and a removal cleared only one.
+14. 2026-12-07 (user), fourth bot round on 9800352: **B, refresh
+    retargeted routes.** 9800352 made alias checks resolve every symlinked
+    registered route for each new file. That suppressed the new target's
+    file while the registration kept the old target's indexed time range
+    (queries could exclude the file), and cost O(n^2) resolutions during a
+    scan reaching n journals through a directory symlink. Instead, the
+    registry re-resolves its symlinked routes once per scan and before each
+    event insert. A route that now leads elsewhere is re-registered with a
+    fresh (unindexed) time range, or dropped when another registration
+    already reaches its new target. Alias checks are a single map lookup
+    again. Creating a symlink inside a watched tree also triggers the
+    refresh, so a retarget is seen without waiting for a scan.
+15. 2026-12-07 (user), same round: **B, a replaced file drops the old
+    registration.** The registry records each registered file's identity
+    (device, inode and creation time where the platform gives them). A
+    removal or rename reported under another route drops the registered
+    file when the file now at its resolved path is a different file, so a
+    replacement is registered with its own time range; an unrelated live
+    file at the resolved path still keeps the registration. A scan also
+    re-registers a registered file whose identity changed. Before this PR
+    the second route's registration kept the old range the same way.
 
 ## Plan
 
@@ -413,11 +434,27 @@ Failure handling:
     removal and rename rules as implemented, with move-out renames tracked
     by SOW-0185. SOW-0185 gained option trade-offs, pinned citations and its
     decision record; SOW-0178 records the X6 reversal under its decisions.
-- Fourth bot round on 89052f2 (3 threads, 2026-12-06): alias checks also
-  recheck registered routes that went through a symlink, because a route
-  recorded under one target can be retargeted to lead to a new file (the
-  route map key is the old target). SOW-0185 gained a move-out rename
-  acceptance criterion and names the signal its re-arm option would use.
+- Fourth bot round, on 89052f2 (3 threads, 2026-12-06); commit 9800352
+  made alias checks also recheck registered routes that went through a
+  symlink, because a route recorded under one target can be retargeted to
+  lead to a new file (the route map key is the old target). SOW-0185 gained
+  a move-out rename acceptance criterion and names the signal its re-arm
+  option would use.
+- Fifth bot round, on 9800352 (9 threads, 2026-12-07), decisions 14 and 15:
+  - 9800352's per-file recheck is replaced by `refresh_retargeted`, run once
+    per scan, before each event insert and when a symlink is created in a
+    watched tree: a retargeted route is registered again with a fresh time
+    range, or dropped when its new target is already registered. Alias
+    checks are a single lookup again.
+  - Registered files record their identity (device, inode, creation time).
+    A removal or rename under another route drops the registration when the
+    file now at the resolved path is a different file, and a scan
+    re-registers a file replaced at its registered path.
+  - Spec: the symlink-only file-name fallback, when the time range is kept,
+    retarget and replacement handling, and that only removing the
+    registered route triggers a rescan. SOW-0185: the move-out criterion
+    needs a defined bound without an external rescan, and the rescan option
+    no longer claims to cover files that come and go between two scans.
 - Chunk 7: regression notes in SOW-0045, 0123, 0156, 0174, 0176, 0178;
   SOW-0182/0183 template repairs (SOW-0182 facts also cover files without a
   tail hint, its gate is blocked on the Go analysis rather than a
@@ -462,7 +499,17 @@ Acceptance criteria evidence:
   `retargeted_route_is_not_an_alias` and
   `removal_under_other_route_keeps_existing_file`; in the fourth round the
   retargeted test's new assertion (the retargeted route now aliases its new
-  target) fails with the symlinked-route recheck disabled. The renamed-alias event
+  target) failed with the symlinked-route recheck disabled; that assertion
+  moved to `retargeted_route_is_registered_again` in the fifth round, where
+  each new test fails with only its fix disabled: unit
+  `retargeted_route_is_registered_again` and
+  `route_retargeted_to_registered_file_is_dropped` (refresh disabled),
+  integration `retargeted_symlink_route_drops_old_time_range` (6/6 runs
+  fail without the symlink-creation refresh, 6/6 pass with it), unit
+  `replaced_file_drops_registration_under_other_route` (identity check in
+  removal matching disabled) and integration
+  `rescan_drops_time_range_of_replaced_file` (scan identity check
+  disabled). The renamed-alias event
   assertion (a symlink with another name created later) was fixed in
   4a57878 and has no separate fail-before run. Guards that pass either
   way: Rust `filtered_previous_from_past_end_recovers_damaged_tail` (#34: a
@@ -504,6 +551,13 @@ Real-use evidence:
   row; `cargo test --workspace` passes; no clippy finding on a changed
   line; `cargo fmt --check` clean; duplication gate OK; 16 wiki pages
   validated. Go code is unchanged in this round (CI passed it on 4a57878).
+- Fifth round (registry, spec, SOWs, 2026-12-07): registry suite (56 tests)
+  passes 3 times in a row; `cargo test --workspace` 798 passed, 0 failed;
+  `cargo fmt --check` clean; no clippy finding on a changed line (the two
+  `redundant_field_names` warnings in `update_time_range` predate it);
+  duplication gate OK after test setup moved into shared helpers; lizard
+  reports no function above 20 (`reconcile` 15). CI passed 9800352 (33
+  checks, wiki publish skipped).
 - Decision 13 change (registry only): the registry suite passed 5 times in
   a row; clippy has no finding on the changed lines; `cargo fmt --check`
   clean; duplication gate OK; lizard reports no function over 20 in the
@@ -530,12 +584,13 @@ Reviewer findings:
   6. A subdirectory the scan cannot read is now skipped instead of failing
      the whole watch, as the Netdata plugin skips it; documented in
      `scan_journal_files`.
-  7. PR #31 round: alias checks look up the file's resolved path in the
-     registry's route map; only routes that went through a symlink are
-     resolved again, so for files registered under their real paths the
-     cost does not grow with the number of registered files. Alias checks
-     run only for files not yet registered. Scans resolve each journal file
-     once.
+  7. PR #31 round: alias checks are one lookup of the file's resolved path
+     in the registry's route map. Retargeted routes are found by resolving
+     only the routes that went through a symlink, once per scan and once per
+     event insert, so a scan stays linear in the number of journals (the
+     9800352 per-file recheck was quadratic). Replacement checks add one
+     `stat` per registered file per scan and one per removal under another
+     route. Scans resolve each journal file once.
 - External reviewers were not used.
 
 Same-failure scan:

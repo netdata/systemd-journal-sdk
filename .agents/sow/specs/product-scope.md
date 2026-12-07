@@ -132,15 +132,26 @@ does not claim that a particular version has been published.
   keys files by their resolved path
   (`systemd/systemd @ v262` `src/libsystemd/sd-journal/sd-journal.c:1650-1656`).
   A scan keeps the first route whose file name is not a symlink, because the
-  name gives the file's source and status; among directory routes it keeps
+  name gives the file's source and status, and falls back to the first route
+  found when every route's file name is a symlink (so a journal reached only
+  as `alias.journal` is still registered); among directory routes it keeps
   the first found, since the walk order follows the filesystem's directory
   order and notify reports events under a route it picks the same way. A
   rescan that reaches a registered file by another route keeps the
-  registration and its indexed time range. Events are matched by resolved
-  path: a creation under another route of a registered file is ignored; a
-  removal under the registered route, or under another route once the file
-  is gone, unregisters it; removing a symlink route while the file survives
-  rescans the watched directories so a remaining route takes over. Renames
+  registration and its indexed time range while the registered route still
+  leads to the same file; otherwise the registration is replaced and the
+  file is indexed again. A registered route through a symlink that now leads
+  to another file (a retargeted symlink) is registered again with a fresh
+  time range, or dropped when another registration already reaches its new
+  target; this is checked on each scan, before each event insert, and when
+  a symlink is created inside a watched tree. A file replaced at its
+  registered path (a different device, inode or creation time) is registered
+  again by the next scan. Events are matched by resolved path: a creation
+  under another route of a registered file is ignored; a removal under the
+  registered route, or under another route once the file is gone or replaced
+  by a different file, unregisters it; removing the registered symlink route
+  while the file survives rescans the watched directories so a remaining
+  route takes over (removing an unregistered route rescans nothing). Renames
   are handled when notify reports both paths; a journal file moved out of the
   watched tree (a rename reported with only its old path) stays registered
   until a rescan (tracked by SOW-0185). A directory reached only through `..` or below that depth keeps

@@ -55,7 +55,9 @@ Inferences:
 
 - Two fixes exist: detect shared inodes in the registry and re-arm after
   such removals, or add a periodic full rescan as a safety net (Netdata's
-  approach), which also covers any other missed event.
+  approach), which also covers other missed events whose result persists
+  until the next scan (a file created and removed between two scans is never
+  seen, which only matters for a file that is gone anyway).
 
 Unknowns:
 
@@ -69,8 +71,10 @@ Unknowns:
   the target from being reported.
 - A watched directory with one unreadable subdirectory still reports new
   files in its readable subdirectories, shown by a test.
-- A journal file renamed out of the watched tree is unregistered, by the
-  next rescan at the latest, shown by a test.
+- A journal file renamed out of the watched tree is unregistered within a
+  defined bound and without an externally triggered rescan: on the rename
+  event itself, or by a scheduled rescan with a stated period. A test shows
+  it on an idle registry.
 - The product spec no longer needs the limit notes.
 
 ## Analysis
@@ -155,10 +159,12 @@ Open decisions:
   2. Add a periodic full rescan of watched trees as a safety net (Netdata:
      every 5 minutes). Cost: one scan per period per watched tree. Risk:
      changes are seen up to one period late; it also covers the move-out
-     renames and any other missed event.
+     renames and other missed events whose result persists until the next
+     scan; a file created and removed between two scans is never seen.
   Recommendation (to confirm at activation): 2, possibly with 1 later,
-  because it closes every missed-event class with one mechanism, as the
-  plugin it replaces does.
+  because it closes every missed event whose result persists until the next
+  scan with one mechanism, as the plugin it replaces does; files that come
+  and go between two scans stay unseen.
 - Fix choice for unreadable subdirectories:
   1. Arm per-directory (non-recursive) watches as Netdata does. Cost: the
      registry tracks every directory's watch itself. Risk: a larger change

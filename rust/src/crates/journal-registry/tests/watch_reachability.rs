@@ -563,3 +563,84 @@ fn rescan_by_another_route_keeps_indexed_time_range() {
         );
     }
 }
+
+fn time_ranges(registry: &Registry) -> Vec<(PathBuf, journal_registry::TimeRange)> {
+    registry
+        .find_files_in_range(Seconds(0), Seconds(u32::MAX))
+        .unwrap()
+        .into_iter()
+        .map(|info| (info.file.as_path().to_path_buf(), info.time_range))
+        .collect()
+}
+
+/// Retargeting a directory symlink inside a watched tree re-registers its
+/// route with a fresh time range, without waiting for a rescan (PR #31
+/// review, decision 14).
+#[cfg(unix)]
+#[test]
+fn retargeted_symlink_route_drops_old_time_range() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    for d in [&root, &a, &b] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(a.join("system.journal"), b"").unwrap();
+    std::fs::write(b.join("system.journal"), b"").unwrap();
+    let link = root.join("link");
+    symlink(&a, &link).unwrap();
+    let (monitor, mut events) = Monitor::new().unwrap();
+    let registry = Registry::new(monitor);
+    registry.watch_directory(root.to_str().unwrap()).unwrap();
+    let file = File::from_path(&link.join("system.journal")).unwrap();
+    registry.update_time_range(&file, Seconds(1), Seconds(2), Seconds(3), false);
+
+    std::fs::remove_file(&link).unwrap();
+    symlink(&b, &link).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let fresh = |registry: &Registry| {
+        matches!(
+            time_ranges(registry).as_slice(),
+            [(path, journal_registry::TimeRange::Unknown)] if path == file.as_path()
+        )
+    };
+    while !fresh(&registry) && Instant::now() < deadline {
+        drain_for(&registry, &mut events, Duration::from_millis(50));
+    }
+    assert!(fresh(&registry), "{:?}", time_ranges(&registry));
+}
+
+/// A rescan registers a file replaced at its registered path again, so the
+/// replacement does not keep the old file's time range (PR #31 review,
+/// decision 15).
+#[cfg(unix)]
+#[test]
+fn rescan_drops_time_range_of_replaced_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    let real = root.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let journal = real.join("system.journal");
+    std::fs::write(&journal, b"").unwrap();
+    let (monitor, _events) = Monitor::new().unwrap();
+    let registry = Registry::new(monitor);
+    registry.watch_directory(real.to_str().unwrap()).unwrap();
+    let file = File::from_path(&journal).unwrap();
+    registry.update_time_range(&file, Seconds(1), Seconds(2), Seconds(3), false);
+
+    let replacement = real.join("replacement.tmp");
+    std::fs::write(&replacement, b"").unwrap();
+    std::fs::rename(&replacement, &journal).unwrap();
+    registry.watch_directory(root.to_str().unwrap()).unwrap();
+    assert!(
+        matches!(
+            time_ranges(&registry).as_slice(),
+            [(path, journal_registry::TimeRange::Unknown)] if path == &journal
+        ),
+        "{:?}",
+        time_ranges(&registry)
+    );
+}
