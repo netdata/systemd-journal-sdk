@@ -644,3 +644,30 @@ fn rescan_drops_time_range_of_replaced_file() {
         time_ranges(&registry)
     );
 }
+
+/// A watched directory reached through a symlink created after its parent's
+/// watch keeps its own watch: notify does not follow symlinks created later,
+/// so new files in it are still reported (PR #31 review).
+#[cfg(unix)]
+#[test]
+fn symlinked_child_added_later_keeps_its_own_watch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    let (monitor, mut events) = Monitor::new().unwrap();
+    let registry = Registry::new(monitor);
+    registry.watch_directory(root.to_str().unwrap()).unwrap();
+    let remote = root.join("remote");
+    std::os::unix::fs::symlink(&data, &remote).unwrap();
+    registry.watch_directory(remote.to_str().unwrap()).unwrap();
+    drain_for(&registry, &mut events, Duration::from_millis(200));
+
+    std::fs::write(data.join("system.journal"), b"").unwrap();
+    assert!(
+        wait_until(&registry, &mut events, |paths| paths.len() == 1),
+        "{:?}",
+        registered_paths(&registry)
+    );
+}

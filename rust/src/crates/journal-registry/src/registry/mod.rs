@@ -38,6 +38,8 @@ struct Repository {
     /// is registered under the first one found, while notify may report it
     /// under another, so events are matched through this map.
     routes: HashMap<PathBuf, File>,
+    /// Resolved path recorded for each registered file (reverse of `routes`).
+    resolved: HashMap<File, PathBuf>,
     /// Identity of each registered file when it was registered, to tell a
     /// replacement at the same path from the file that was indexed.
     identities: HashMap<File, FileIdentity>,
@@ -83,20 +85,28 @@ impl Repository {
             base: BaseRepository::default(),
             file_metadata: HashMap::default(),
             routes: HashMap::default(),
+            resolved: HashMap::default(),
             identities: HashMap::default(),
         }
     }
 
     /// Insert a file to the repository
     fn insert(&mut self, file: File) -> Result<()> {
+        let real = std::fs::canonicalize(file.as_path()).ok();
+        self.insert_resolved(file, real)
+    }
+
+    /// Insert a file whose resolved path the caller already has.
+    fn insert_resolved(&mut self, file: File, real: Option<PathBuf>) -> Result<()> {
         let file_info = FileInfo {
             file: file.clone(),
             time_range: TimeRange::Unknown,
         };
 
         self.base.insert(file.clone())?;
-        if let Ok(real) = std::fs::canonicalize(file.as_path()) {
-            self.routes.insert(real, file.clone());
+        if let Some(real) = real {
+            self.routes.insert(real.clone(), file.clone());
+            self.resolved.insert(file.clone(), real);
         }
         if let Some(identity) = FileIdentity::of(file.as_path()) {
             self.identities.insert(file.clone(), identity);
@@ -110,7 +120,11 @@ impl Repository {
     fn remove(&mut self, file: &File) -> Result<()> {
         self.base.remove(file)?;
         self.file_metadata.remove(file);
-        self.routes.retain(|_, registered| registered != file);
+        if let Some(real) = self.resolved.remove(file) {
+            if self.routes.get(&real) == Some(file) {
+                self.routes.remove(&real);
+            }
+        }
         self.identities.remove(file);
         Ok(())
     }
@@ -129,10 +143,17 @@ impl Repository {
     /// dropped. Only routes that differ from their recorded resolution can
     /// have moved, so only those are resolved.
     fn refresh_retargeted(&mut self) {
+        self.refresh_retargeted_except(&std::collections::HashMap::new());
+    }
+
+    /// As `refresh_retargeted`, skipping routes a scan just resolved to their
+    /// recorded path (`confirmed` maps resolved paths to the routes found).
+    fn refresh_retargeted_except(&mut self, confirmed: &std::collections::HashMap<PathBuf, File>) {
         let moved: Vec<File> = self
             .routes
             .iter()
             .filter(|(recorded, file)| recorded.as_path() != file.as_path())
+            .filter(|(recorded, file)| confirmed.get(*recorded) != Some(*file))
             .filter(|(recorded, file)| {
                 std::fs::canonicalize(file.as_path()).is_ok_and(|now| now != **recorded)
             })
@@ -159,12 +180,15 @@ impl Repository {
     /// Whether `path` is another route to a registered journal file. The
     /// registered route is resolved again, because a symlink on it may have
     /// been retargeted since it was recorded; routes retargeted to `path` are
-    /// re-recorded by `refresh_retargeted` before this check.
+    /// re-recorded by `refresh_retargeted` on each scan and when a symlink is
+    /// created in a watched tree, not per event, so this check stays O(1).
     fn is_alias(&self, path: &Path) -> bool {
-        let Ok(real) = std::fs::canonicalize(path) else {
-            return false;
-        };
-        let alias = self.routes.get(&real).is_some_and(|registered| {
+        std::fs::canonicalize(path).is_ok_and(|real| self.is_alias_resolved(path, &real))
+    }
+
+    /// As `is_alias`, for a path whose resolved path the caller already has.
+    fn is_alias_resolved(&self, path: &Path, real: &Path) -> bool {
+        let alias = self.routes.get(real).is_some_and(|registered| {
             registered.as_path() != path
                 && std::fs::canonicalize(registered.as_path()).is_ok_and(|now| now == real)
         });
@@ -176,10 +200,7 @@ impl Repository {
 
     /// The resolved path recorded for a registered file.
     fn resolved_path(&self, file: &File) -> Option<PathBuf> {
-        self.routes
-            .iter()
-            .find(|(_, registered)| *registered == file)
-            .map(|(real, _)| real.clone())
+        self.resolved.get(file).cloned()
     }
 
     /// The registered file a removal reported for `path` refers to: the file
@@ -209,6 +230,8 @@ impl Repository {
         self.file_metadata.retain(|file, _| keep(file));
         let registered = &self.file_metadata;
         self.routes.retain(|_, file| registered.contains_key(file));
+        self.resolved
+            .retain(|file, _| registered.contains_key(file));
         self.identities
             .retain(|file, _| registered.contains_key(file));
     }
@@ -390,17 +413,35 @@ fn drop_vanished(watched: &mut HashSet<String>) -> Vec<String> {
 }
 
 /// Watched directories that need a notify watch: those not covered by
-/// another watched directory's recursive watch.
+/// another watched directory's recursive watch. A directory reached through
+/// a symlink below the other keeps its own watch: notify follows symlinks
+/// only when it arms a watch, not for symlinks created later (it adds
+/// watches on events flagged as directories, which a symlink is not).
 fn outermost(watched: &HashSet<String>) -> HashSet<String> {
     watched
         .iter()
         .filter(|dir| {
+            let dir = Path::new(dir.as_str());
             !watched.iter().any(|other| {
-                other != *dir && covers(other, Path::new(dir.as_str())) != Coverage::NotCovered
+                Path::new(other.as_str()) != dir
+                    && covers(other, dir) != Coverage::NotCovered
+                    && !through_symlink(other, dir)
             })
         })
         .cloned()
         .collect()
+}
+
+/// Whether a component of `inner` below `outer` is a symlink.
+fn through_symlink(outer: &str, inner: &Path) -> bool {
+    let Ok(rest) = inner.strip_prefix(outer) else {
+        return false;
+    };
+    let mut current = PathBuf::from(outer);
+    rest.components().any(|component| {
+        current.push(component);
+        std::fs::symlink_metadata(&current).is_ok_and(|m| m.file_type().is_symlink())
+    })
 }
 
 /// Internal state for Registry
@@ -519,7 +560,7 @@ impl RegistryInner {
         let files = scan.files;
         info!("found {} journal files in {}", files.len(), dir);
 
-        self.repository.refresh_retargeted();
+        self.repository.refresh_retargeted_except(&scan.resolved);
         let found: HashSet<&str> = files.iter().map(File::path).collect();
         // Files under a watched directory this scan cannot reach (behind a
         // symlink, `..` or an unreadable component) belong to that directory's
@@ -546,7 +587,7 @@ impl RegistryInner {
             .iter()
             .filter(|(real, file)| {
                 !found.contains(file.path())
-                    && scan.resolved.contains(*real)
+                    && scan.resolved.contains_key(*real)
                     && std::fs::canonicalize(file.as_path()).is_ok_and(|now| &now == *real)
             })
             .map(|(_, file)| file.clone())
@@ -569,17 +610,20 @@ impl RegistryInner {
                         || unreached.iter().any(|other| path.starts_with(other))))
         });
         drop(found);
+        drop(files);
 
-        for file in files {
+        // The scan resolved every file already; reuse that instead of
+        // resolving each one again.
+        for (real, file) in scan.resolved {
             // Inserting resets the time range, and indexing will not revisit
             // a file it has already covered.
             if self.repository.file_metadata.contains_key(&file)
-                || self.repository.is_alias(file.as_path())
+                || self.repository.is_alias_resolved(file.as_path(), &real)
             {
                 continue;
             }
             trace!("adding file to repository: {:?}", file.path());
-            if let Err(e) = self.repository.insert(file) {
+            if let Err(e) = self.repository.insert_resolved(file, Some(real)) {
                 error!("failed to insert file into repository: {}", e);
             }
         }
@@ -828,7 +872,6 @@ impl Registry {
             warn!("path is not a valid journal file: {:?}", path);
             return;
         };
-        inner.repository.refresh_retargeted();
         if inner.repository.is_alias(path) {
             return;
         }
@@ -895,7 +938,6 @@ impl Registry {
             Self::refresh_if_symlink(inner, new_path);
             return;
         };
-        inner.repository.refresh_retargeted();
         if inner.repository.is_alias(new_path) {
             return;
         }

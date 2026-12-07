@@ -143,8 +143,10 @@ does not claim that a particular version has been published.
   file is indexed again. A registered route through a symlink that now leads
   to another file (a retargeted symlink) is registered again with a fresh
   time range, or dropped when another registration already reaches its new
-  target; this is checked on each scan, before each event insert, and when
-  a symlink is created inside a watched tree. A file replaced at its
+  target; this is checked on each scan (skipping routes the scan just
+  resolved) and when a symlink is created inside a watched tree, so alias
+  checks stay a single lookup and a scan stays linear in the number of
+  journal files. A file replaced at its
   registered path (a different device, inode or creation time) is registered
   again by the next scan. Events are matched by resolved path: a creation
   under another route of a registered file is ignored; a removal under the
@@ -154,8 +156,10 @@ does not claim that a particular version has been published.
   route takes over (removing an unregistered route rescans nothing). Renames
   are handled when notify reports both paths; a journal file moved out of the
   watched tree (a rename reported with only its old path) stays registered
-  until a rescan (tracked by SOW-0185). A directory reached only through `..` or below that depth keeps
-  its own notify watch. A watched directory that no longer exists is dropped
+  until a rescan (tracked by SOW-0185). A directory reached only through
+  `..`, below that depth, or through a symlink below another watched
+  directory keeps its own notify watch (notify follows a symlink only when
+  it arms a watch, not one created later). A watched directory that no longer exists is dropped
   with its files, as systemd frees a deleted journal directory; a `..` path
   is dropped only when its own removal is reported, and one recreated before
   its removal is handled is re-armed. A rescan keeps files under a
@@ -165,7 +169,10 @@ does not claim that a particular version has been published.
   watch on its own when a symlinked directory inside a recursive watch is
   deleted, which also disarms a separately watched target sharing its inode
   (tracked by SOW-0185); and notify's recursive watch fails as a whole when a
-  subdirectory cannot be read, so such a directory cannot be (re)armed.
+  subdirectory cannot be read, so such a directory cannot be (re)armed; and
+  a symlink to a directory created later inside a watched tree is neither
+  watched nor scanned until that directory is watched explicitly (tracked
+  by SOW-0185).
 - Core journal readers and writers are file-format implementations only. They
   must not execute external programs, probe host identity, read host identity
   files or registries, or enforce writer locks by default.

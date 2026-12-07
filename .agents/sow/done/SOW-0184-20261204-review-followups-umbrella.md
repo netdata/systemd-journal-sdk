@@ -286,7 +286,10 @@ each verified against the code; systemd v262 and the Netdata plugin at
     (queries could exclude the file), and cost O(n^2) resolutions during a
     scan reaching n journals through a directory symlink. Instead, the
     registry re-resolves its symlinked routes once per scan and before each
-    event insert. A route that now leads elsewhere is re-registered with a
+    event insert (amended the same day after the maintainer's measurement:
+    once per scan, skipping routes the scan just resolved, and on symlink
+    creation; not per event insert, which was O(n) per event under the
+    write lock). A route that now leads elsewhere is re-registered with a
     fresh (unindexed) time range, or dropped when another registration
     already reaches its new target. Alias checks are a single map lookup
     again. Creating a symlink inside a watched tree also triggers the
@@ -455,6 +458,20 @@ Failure handling:
     registered route triggers a rescan. SOW-0185: the move-out criterion
     needs a defined bound without an external rescan, and the rescan option
     no longer claims to cover files that come and go between two scans.
+- Maintainer review on 9800352 (2026-12-07), handled after 7deeefa:
+  - Blocking: `watch_directory` was quadratic (measured up to 90 s for 4,000
+    files behind a symlink). 7deeefa had already removed the per-file
+    recheck; this round also removes the per-event refresh, refreshes only
+    routes a scan did not just resolve, reuses the scan's resolved paths for
+    alias checks and inserts, and keeps a reverse map so a removal no longer
+    walks every route. Measured below: linear.
+  - Non-blocking: a watched directory reached through a symlink below
+    another watched directory had stopped getting its own watch (`covers`
+    follows symlinks since this PR), so files created behind a symlink made
+    after the parent's watch were never reported. `outermost` now keeps a
+    watch for such a directory, as before this PR.
+  - Not new: a symlink created later under a watched parent is never
+    followed; tracked by SOW-0185 with an acceptance criterion.
 - Chunk 7: regression notes in SOW-0045, 0123, 0156, 0174, 0176, 0178;
   SOW-0182/0183 template repairs (SOW-0182 facts also cover files without a
   tail hint, its gate is blocked on the Go analysis rather than a
@@ -509,7 +526,11 @@ Acceptance criteria evidence:
   `replaced_file_drops_registration_under_other_route` (identity check in
   removal matching disabled) and integration
   `rescan_drops_time_range_of_replaced_file` (scan identity check
-  disabled). The renamed-alias event
+  disabled). Maintainer round: `symlinked_child_added_later_keeps_its_own_watch`
+  fails 3/3 with the symlink check in `outermost` disabled and passes 3/3
+  with it; `retargeted_symlink_route_drops_old_time_range` still passes
+  after the per-event refresh was removed (the symlink-creation refresh
+  covers it). The renamed-alias event
   assertion (a symlink with another name created later) was fixed in
   4a57878 and has no separate fail-before run. Guards that pass either
   way: Rust `filtered_previous_from_past_end_recovers_damaged_tail` (#34: a
@@ -558,6 +579,29 @@ Real-use evidence:
   duplication gate OK after test setup moved into shared helpers; lizard
   reports no function above 20 (`reconcile` 15). CI passed 9800352 (33
   checks, wiki publish skipped).
+- Maintainer round (2026-12-07): registry suite (57 tests) passes 3 times in
+  a row; `cargo test --workspace` 799 passed, 0 failed; fmt clean; clippy
+  findings only in code this round did not change; duplication gate OK;
+  lizard clean. `watch_directory` on one directory of N empty archived
+  journal files, release builds, same host, best of 3, base 7f89127 vs this
+  round (the maintainer's method; harness kept under `.local/bench-reg/`):
+
+  | files | symlink on path | base | 9800352 (maintainer) | this round |
+  |---|---|---|---|---|
+  | 1,000 | no | 11 ms | 142 ms | 22 ms |
+  | 1,000 | yes | 11 ms | 5.6 s | 27 ms |
+  | 4,000 | no | 48 ms | 2.1 s | 89 ms |
+  | 4,000 | yes | 57 ms | 90.4 s | 128 ms |
+  | 10,000 | no | 147 ms | - | 308 ms |
+  | 10,000 | yes | 161 ms | - | 337 ms |
+
+  Time is linear in the number of files. The remaining cost over base is
+  per file, paid once at registration: one path resolution (about 90 ms
+  per 10,000 files; decision 13 registers each file once by its resolved
+  path, as systemd keys files) and one `stat` for the file identity (about
+  70 ms per 10,000 files; decision 15). Accepted as the cost of those
+  decisions; a later scan of already registered files adds one `stat` per
+  registered file for the replacement check.
 - Decision 13 change (registry only): the registry suite passed 5 times in
   a row; clippy has no finding on the changed lines; `cargo fmt --check`
   clean; duplication gate OK; lizard reports no function over 20 in the
@@ -585,12 +629,13 @@ Reviewer findings:
      the whole watch, as the Netdata plugin skips it; documented in
      `scan_journal_files`.
   7. PR #31 round: alias checks are one lookup of the file's resolved path
-     in the registry's route map. Retargeted routes are found by resolving
-     only the routes that went through a symlink, once per scan and once per
-     event insert, so a scan stays linear in the number of journals (the
-     9800352 per-file recheck was quadratic). Replacement checks add one
-     `stat` per registered file per scan and one per removal under another
-     route. Scans resolve each journal file once.
+     in the registry's route map, reusing the path the scan resolved.
+     Retargeted routes are found by resolving only the symlinked routes a
+     scan did not just resolve, once per scan and on symlink creation, so a
+     scan stays linear in the number of journals (9800352 was quadratic;
+     measured above). Replacement checks add one `stat` per registered file
+     per scan and one per removal under another route. Scans resolve each
+     journal file once.
 - External reviewers were not used.
 
 Same-failure scan:

@@ -660,8 +660,9 @@ pub(crate) struct JournalScan {
     /// preferred reliably: a directory is walked once, by the first route
     /// reaching it, and notify picks its own route for events.
     pub(crate) files: Vec<File>,
-    /// The resolved path of every journal file found.
-    pub(crate) resolved: std::collections::HashSet<PathBuf>,
+    /// The resolved path of every journal file found, with the route kept
+    /// for it (the entry of `files`).
+    pub(crate) resolved: std::collections::HashMap<PathBuf, File>,
     /// Entries below the root that could not be read; files registered under
     /// them earlier are not proven gone.
     pub(crate) unreadable: Vec<PathBuf>,
@@ -713,12 +714,11 @@ pub(crate) fn scan_journal_tree(path: &str) -> Result<JournalScan> {
             .or_insert((file_symlink, route));
     }
 
-    let resolved = routes.keys().cloned().collect();
-
-    let mut files: Vec<File> = routes
-        .into_values()
-        .filter_map(|(_, route)| File::from_path(&route))
+    let resolved: std::collections::HashMap<PathBuf, File> = routes
+        .into_iter()
+        .filter_map(|(real, (_, route))| Some((real, File::from_path(&route)?)))
         .collect();
+    let mut files: Vec<File> = resolved.values().cloned().collect();
     files.sort();
     Ok(JournalScan {
         files,

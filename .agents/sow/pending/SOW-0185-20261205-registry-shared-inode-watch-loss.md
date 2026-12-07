@@ -41,6 +41,14 @@ Facts:
   failed watch is logged and counted, the others keep working, and the
   watcher restarts to retry (`netdata/netdata @ 97c551f829`
   `src/collectors/systemd-journal.plugin/systemd-journal-watcher.c:112-135,586-591`).
+- Found in the PR #31 maintainer review (2026-12-07): a symlink to a
+  directory created inside a watched tree after its watch was armed is not
+  followed. notify adds watches on create or move only for events flagged
+  as directories (`notify-rs/notify @ a1d7c2d8f8` `notify/src/inotify.rs:61-75`),
+  which a symlink is not, and the registry only re-checks registered routes
+  on a symlink creation, so files behind the new symlink are neither
+  watched nor scanned until the directory is watched explicitly or the
+  parent is rescanned.
 - Found in the PR #31 review (2026-12-06): a journal file moved out of the
   watched tree arrives as a rename with only its old path
   (`RenameMode::From`), which the registry ignores
@@ -75,6 +83,8 @@ Unknowns:
   defined bound and without an externally triggered rescan: on the rename
   event itself, or by a scheduled rescan with a stated period. A test shows
   it on an idle registry.
+- A symlink to a directory created later inside a watched tree has its
+  existing and new journal files registered, shown by a test.
 - The product spec no longer needs the limit notes.
 
 ## Analysis
@@ -174,6 +184,9 @@ Open decisions:
   Recommendation (to confirm at activation): check 2 first, else 1.
 - Fix choice for move-out renames: treat a rename reported with only its
   old path as a removal, or rely on the periodic rescan above.
+- Fix choice for symlinks created later: on a symlink creation inside a
+  watched tree, scan its target and arm a watch for it, or rely on the
+  periodic rescan above (which finds existing files but arms no watch).
 
 ## Implications And Decisions
 
@@ -181,7 +194,8 @@ Open decisions:
    shared-inode watch loss in this pending SOW instead of fixing it in PR
    #31, and state the limit in the product spec. The unreadable-subdirectory
    and move-out rename limits were added under the same decision on
-   2026-12-06.
+   2026-12-06, and the later-symlink limit from the maintainer review on
+   2026-12-07.
 
 ## Plan
 
@@ -226,6 +240,11 @@ Failure handling:
 - Added the unreadable-subdirectory limit found while testing SOW-0184.
 - Added the move-out rename limit from the PR #31 review, the option
   trade-offs, pinned citations and the decision record.
+
+### 2026-12-07
+
+- Added the later-symlink limit from the PR #31 maintainer review, with its
+  acceptance criterion and fix options.
 
 ## Validation
 
