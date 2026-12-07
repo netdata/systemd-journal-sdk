@@ -133,7 +133,8 @@ Netdata Logs function for a directory containing a single SDK Log chain. Its
 entry realtime must be unique across the active file and all archives. Supply
 the observed microsecond as `_SOURCE_REALTIME_TIMESTAMP` when writing. The
 SDK uses that value when it is positive and precedes commit time. Otherwise it
-uses commit time.
+uses commit time. In Go, keep the query returned by `WithObservedTimePaging()`.
+Replacing its `Profile` changes the display formatting and preserves the selected paging mode.
 
 The incident window, displayed `timestamp`, facets and histogram use the
 observed time. For absolute incident bounds, seconds include the entire boundary second and microseconds are inclusive. The normalized request reports both bounds as `after_usec` and `before_usec`. Page order and row identity use the hidden `journal_timestamp`
@@ -142,8 +143,13 @@ unchanged as the exclusive `anchor`. Continue using the same incident bounds
 when the cursor falls beyond the end of the selected second. Both page
 directions can return several rows with the same displayed timestamp.
 
+Full responses count facets and histogram values across the entire incident
+window even when an anchor limits the rows and page counters. Row-only pages
+use `data_only`. When `delta` is also enabled, counts are scoped to the cursor
+range so a tail poll can add them to the previous result.
+
 Exact counts disable sampling. A later file can contain delayed entries for
-an older incident, so a historical query may read newer files until it reaches
-a page limit, deadline, or the end of the journal. Keep the journal retention
+an older incident, so a full query may read newer files until it reaches the
+deadline or the end of the journal. Keep the journal retention
 bounded. The default systemd-compatible function continues to page by
 `timestamp` and uses its existing source-time slack and sampling.

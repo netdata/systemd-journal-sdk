@@ -265,25 +265,22 @@ type NetdataJournalFunction struct {
 	Profile NetdataFunctionProfile
 }
 
+// NetdataJournalQuery runs Logs queries with the selected paging semantics.
+// Config and Profile remain independently configurable through the embedded function.
+type NetdataJournalQuery struct {
+	NetdataJournalFunction
+	observedTimePaging bool
+}
+
 // WithObservedTimePaging selects the original event time for incident windows
 // and uses journal realtime for exclusive page anchors. Use it with one Log
 // chain whose journal timestamps are unique across all selected files.
-func (f NetdataJournalFunction) WithObservedTimePaging() NetdataJournalFunction {
-	if !f.observedTimePaging() {
-		f.Profile = observedTimeProfile{f.Profile}
-	}
-	return f
+func (f NetdataJournalFunction) WithObservedTimePaging() NetdataJournalQuery {
+	return NetdataJournalQuery{NetdataJournalFunction: f, observedTimePaging: true}
 }
 
-type observedTimeProfile struct{ NetdataFunctionProfile }
-
-func (f NetdataJournalFunction) observedTimePaging() bool {
-	_, ok := f.Profile.(observedTimeProfile)
-	return ok
-}
-
-func (f NetdataJournalFunction) paginationColumn() string {
-	if f.observedTimePaging() {
+func (f NetdataJournalQuery) paginationColumn() string {
+	if f.observedTimePaging {
 		return "journal_timestamp"
 	}
 	return "timestamp"
@@ -369,10 +366,26 @@ func DefaultNetdataFunctionRunOptions() NetdataFunctionRunOptions {
 }
 
 func (f NetdataJournalFunction) RunDirectoryRequestBytes(directory string, request []byte) (map[string]any, error) {
-	return f.RunDirectoryRequestBytesWithOptions(directory, request, DefaultNetdataFunctionRunOptions())
+	return NetdataJournalQuery{NetdataJournalFunction: f}.RunDirectoryRequestBytes(directory, request)
 }
 
 func (f NetdataJournalFunction) RunDirectoryRequestBytesWithOptions(directory string, request []byte, options NetdataFunctionRunOptions) (map[string]any, error) {
+	return NetdataJournalQuery{NetdataJournalFunction: f}.RunDirectoryRequestBytesWithOptions(directory, request, options)
+}
+
+func (f NetdataJournalFunction) RunDirectoryRequestJSON(directory string, request map[string]any) (map[string]any, error) {
+	return NetdataJournalQuery{NetdataJournalFunction: f}.RunDirectoryRequestJSON(directory, request)
+}
+
+func (f NetdataJournalFunction) RunDirectoryRequestJSONWithOptions(directory string, request map[string]any, options NetdataFunctionRunOptions) (map[string]any, error) {
+	return NetdataJournalQuery{NetdataJournalFunction: f}.RunDirectoryRequestJSONWithOptions(directory, request, options)
+}
+
+func (f NetdataJournalQuery) RunDirectoryRequestBytes(directory string, request []byte) (map[string]any, error) {
+	return f.RunDirectoryRequestBytesWithOptions(directory, request, DefaultNetdataFunctionRunOptions())
+}
+
+func (f NetdataJournalQuery) RunDirectoryRequestBytesWithOptions(directory string, request []byte, options NetdataFunctionRunOptions) (map[string]any, error) {
 	var value any
 	if err := json.Unmarshal(request, &value); err != nil {
 		return nil, fmt.Errorf("%w: invalid Netdata function JSON: %v", errInvalidJournal, err)
@@ -384,15 +397,15 @@ func (f NetdataJournalFunction) RunDirectoryRequestBytesWithOptions(directory st
 	return f.RunDirectoryRequestJSONWithOptions(directory, object, options)
 }
 
-func (f NetdataJournalFunction) RunDirectoryRequestJSON(directory string, request map[string]any) (map[string]any, error) {
+func (f NetdataJournalQuery) RunDirectoryRequestJSON(directory string, request map[string]any) (map[string]any, error) {
 	return f.RunDirectoryRequestJSONWithOptions(directory, request, DefaultNetdataFunctionRunOptions())
 }
 
-func (f NetdataJournalFunction) RunDirectoryRequestJSONWithOptions(directory string, request map[string]any, options NetdataFunctionRunOptions) (map[string]any, error) {
+func (f NetdataJournalQuery) RunDirectoryRequestJSONWithOptions(directory string, request map[string]any, options NetdataFunctionRunOptions) (map[string]any, error) {
 	if options.ProgressInterval == 0 {
 		options.ProgressInterval = defaultExplorerProgressInterval()
 	}
-	parsed, err := parseNetdataRequestMode(request, f.Config, f.observedTimePaging())
+	parsed, err := parseNetdataRequestMode(request, f.Config, f.observedTimePaging)
 	if err != nil {
 		return nil, err
 	}
@@ -632,7 +645,14 @@ func (r netdataRequest) toExplorerQuery(matchedFiles uint64, header *journalHead
 		query.Sampling = nil
 		query.Anchor = DefaultExplorerAnchor()
 		if r.Anchor.Kind == ExplorerAnchorRealtime {
-			if r.Tail || r.Direction == DirectionForward {
+			if !r.DataOnly {
+				// Full analysis scans the incident; the anchor only limits
+				// returned rows. Explorer's backward row anchor is inclusive.
+				query.Anchor = r.Anchor
+				if r.Direction == DirectionBackward {
+					query.Anchor.RealtimeUsec = saturatingSub(r.Anchor.RealtimeUsec, 1)
+				}
+			} else if r.Tail || r.Direction == DirectionForward {
 				query.AfterRealtimeUsec = tailAfterRealtimeBound(r.AfterRealtimeUsec, r.Anchor)
 			} else {
 				query.BeforeRealtimeUsec = beforeRealtimeBoundExcludingAnchor(nil, r.Anchor)
@@ -1352,7 +1372,7 @@ func shouldCollectUnfilteredFacetVocabulary(request netdataRequest, combined net
 	return !request.DataOnly && !combined.Partial && len(request.Filters) != 0
 }
 
-func (f NetdataJournalFunction) queryResponse(request netdataRequest, annotationPaths []string, combined netdataCombinedResult) map[string]any {
+func (f NetdataJournalQuery) queryResponse(request netdataRequest, annotationPaths []string, combined netdataCombinedResult) map[string]any {
 	if combined.Cancelled {
 		return netdataFunctionError(499, "Request cancelled.")
 	}
@@ -1455,7 +1475,7 @@ type netdataQueryResponseArtifacts struct {
 	Items                     map[string]any
 }
 
-func (f NetdataJournalFunction) queryResponseArtifacts(request netdataRequest, annotationPaths []string, combined netdataCombinedResult) netdataQueryResponseArtifacts {
+func (f NetdataJournalQuery) queryResponseArtifacts(request netdataRequest, annotationPaths []string, combined netdataCombinedResult) netdataQueryResponseArtifacts {
 	reportableFacetFields := combined.reportableFacetFields(request.Facets)
 	columns := f.buildColumns(request, reportableFacetFields, combined)
 	bootIDs := responseBootIDs(columns.Order, combined.Rows, combined.Facets, combined.Histogram)
@@ -1481,9 +1501,9 @@ func (f NetdataJournalFunction) queryResponseArtifacts(request netdataRequest, a
 	}
 }
 
-func (f NetdataJournalFunction) buildColumns(request netdataRequest, reportableFacetFields []string, combined netdataCombinedResult) netdataColumns {
+func (f NetdataJournalQuery) buildColumns(request netdataRequest, reportableFacetFields []string, combined netdataCombinedResult) netdataColumns {
 	order := []string{"timestamp", "rowOptions"}
-	if f.observedTimePaging() {
+	if f.observedTimePaging {
 		order = append(order, f.paginationColumn())
 	}
 	pushUniqueMany(&order, f.Config.DefaultViewKeys)
@@ -1523,7 +1543,7 @@ func (f NetdataJournalFunction) buildColumns(request netdataRequest, reportableF
 	columnMap := make(map[string]any, len(order))
 	for index, key := range order {
 		metadata := columnMetadata(key, index)
-		if f.observedTimePaging() && (key == "timestamp" || key == f.paginationColumn()) {
+		if f.observedTimePaging && (key == "timestamp" || key == f.paginationColumn()) {
 			metadata["unique_key"] = key == f.paginationColumn()
 			if key == f.paginationColumn() {
 				metadata["type"] = "integer"
@@ -1534,7 +1554,7 @@ func (f NetdataJournalFunction) buildColumns(request netdataRequest, reportableF
 	return netdataColumns{Order: order, Map: columnMap}
 }
 
-func (f NetdataJournalFunction) buildDataRows(context *DisplayContext, columnOrder []string, rows []netdataLocatedRow, direction Direction) []any {
+func (f NetdataJournalQuery) buildDataRows(context *DisplayContext, columnOrder []string, rows []netdataLocatedRow, direction Direction) []any {
 	rowOrder := rows
 	if direction == DirectionForward {
 		rowOrder = make([]netdataLocatedRow, len(rows))
@@ -1551,14 +1571,14 @@ func (f NetdataJournalFunction) buildDataRows(context *DisplayContext, columnOrd
 			switch column {
 			case "timestamp":
 				value = located.Row.RealtimeUsec
-				if f.observedTimePaging() {
+				if f.observedTimePaging {
 					source, _ := firstFieldValue(fields, "_SOURCE_REALTIME_TIMESTAMP")
 					value = effectiveRealtimeFromScan(parseSourceRealtime(source), located.Row.RealtimeUsec)
 				}
 			case "rowOptions":
 				value = f.Profile.RowOptions(fields)
 			default:
-				if f.observedTimePaging() && column == f.paginationColumn() {
+				if f.observedTimePaging && column == f.paginationColumn() {
 					value = located.Row.RealtimeUsec
 				} else if fieldValue, ok := firstFieldValue(fields, column); ok {
 					value = f.Profile.FieldDisplayValue(context, DisplayScopeData, column, fieldValue)
@@ -1995,7 +2015,7 @@ func histogramDimensionValue(values map[string]uint64, actualSet map[string]stru
 	return []any{nil, 0, 0}
 }
 
-func (f NetdataJournalFunction) infoResponse(echo map[string]any, paths []string, options NetdataFunctionRunOptions) map[string]any {
+func (f NetdataJournalQuery) infoResponse(echo map[string]any, paths []string, options NetdataFunctionRunOptions) map[string]any {
 	return map[string]any{
 		"_request": echo,
 		"versions": map[string]any{

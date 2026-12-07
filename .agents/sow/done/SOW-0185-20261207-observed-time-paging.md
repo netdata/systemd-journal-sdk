@@ -74,3 +74,11 @@ The downstream DNS recorder consumes the opt-in mode after SDK validation.
 ## Regression Log
 
 No regressions recorded.
+
+## Regression - 2026-12-07
+
+Review of the public Logs API found two reachable cases. Full anchored requests narrowed facet and histogram counts to the page cursor. The Go opt-in also disappeared when a caller replaced the public display profile. Validate full and incremental responses independently in both bindings. Reproduce profile replacement through the public Go API, decouple selection mode from display and retain the original default public struct layout. Review the suggested nil dereference through the public parser with missing, one-sided and relative bounds. Record the results before publishing the corrections.
+
+The full anchored fixture returned facet and histogram counts of two backward and one forward where the incident contained four. The existing regression asserted totals only on the unanchored first page. Full queries now apply the cursor to eligible rows and retain the whole incident for aggregates. Incremental deltas retain cursor-scoped counts because the dashboard adds them. Both SDKs exercise forward, backward and tail paging. The original Go implementation hid mode in a display-profile decorator. Replacing the public profile reset pagination to the display timestamp. The Go query keeps its mode separately and preserves the original two-field default function layout. An on-disk regression replaces the profile, verifies its row formatting and reads both tied rows. The Rust query already stores mode independently. Public Go requests with omitted, one-sided and relative bounds all returned two normalized times. The original end-to-end tie regression remains intact.
+
+The full Go suite and all 253 Linux arm64 Rust library tests passed. All 39 documentation examples passed, along with wiki and duplication validation. The downstream DNS and shared event journal race tests passed against the corrected local SDK. Whole-change review checked the default Go public surface, source-time membership, exclusive row keys, full aggregates, incremental aggregation and display formatting. The regression fixtures contain only synthetic data.

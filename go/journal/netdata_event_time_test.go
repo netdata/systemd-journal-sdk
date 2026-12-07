@@ -30,7 +30,16 @@ func TestNetdataObservedTimePaging(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	fn := SystemdJournalPluginCompatibleNetdataFunction()
+	base := SystemdJournalPluginCompatibleNetdataFunction()
+	column := func(resp map[string]any) string { return resp["pagination"].(map[string]any)["column"].(string) }
+	info, err := base.RunDirectoryRequestJSON(dir, map[string]any{"info": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := column(info); got != "timestamp" {
+		t.Fatalf("default pagination = %q", got)
+	}
+	fn := base.WithObservedTimePaging()
 	query := func(params map[string]any) map[string]any {
 		t.Helper()
 		response, err := fn.RunDirectoryRequestJSON(dir, params)
@@ -39,11 +48,6 @@ func TestNetdataObservedTimePaging(t *testing.T) {
 		}
 		return response
 	}
-	column := func(resp map[string]any) string { return resp["pagination"].(map[string]any)["column"].(string) }
-	if got := column(query(map[string]any{"info": true})); got != "timestamp" {
-		t.Fatalf("default pagination = %q", got)
-	}
-	fn = fn.WithObservedTimePaging()
 	key := column(query(map[string]any{"info": true}))
 	if key == "timestamp" {
 		t.Fatal("observed times can tie and cannot serve as row keys")

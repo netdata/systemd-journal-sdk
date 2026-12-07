@@ -1672,7 +1672,17 @@ impl NetdataRequest {
             if self.observed_time_paging {
                 // Effective observation time cannot exceed commit time. A delayed
                 // commit can match even when the file begins after the incident.
-                if tail_anchor || self.direction == Direction::Forward {
+                if !self.data_only {
+                    // Full analysis scans the incident; the anchor only limits
+                    // returned rows. Explorer's backward row anchor is inclusive.
+                    let anchor = match (self.direction, self.anchor) {
+                        (Direction::Backward, ExplorerAnchor::Realtime(cursor)) => {
+                            ExplorerAnchor::Realtime(cursor.saturating_sub(1))
+                        }
+                        (_, anchor) => anchor,
+                    };
+                    (self.after_realtime_usec, None, anchor, 0)
+                } else if tail_anchor || self.direction == Direction::Forward {
                     (
                         tail_after_realtime_bound(self.after_realtime_usec, self.anchor),
                         None,
@@ -7044,6 +7054,85 @@ mod tests {
                 "{direction}"
             );
         }
+    }
+
+    #[test]
+    fn observed_time_anchored_pages_keep_full_window_aggregates() {
+        let directory = TempDir::new().unwrap();
+        let start = 1_755_000_000_000_000u64;
+        let anchor = start + 2_000_000;
+        let events = [
+            (start + 100, start + 100),
+            (start + 1_000_001, start + 100),
+            (anchor, start + 300),
+            (start + 3_000_000, start + 200),
+            (start + 4_000_000, start + 1_000_000), // Outside the incident.
+        ];
+        for (i, (commit, observed)) in events.into_iter().enumerate() {
+            write_source_realtime_delta_journal(
+                directory.path(),
+                &format!("part{i}.journal"),
+                commit,
+                observed,
+            );
+        }
+        let function =
+            NetdataJournalFunction::systemd_journal_plugin_compatible().with_observed_time_paging();
+        let query = |mut params: Value| {
+            params["after"] = json!(start);
+            params["before"] = json!(start + 999_999);
+            params["histogram"] = json!("SERVICE");
+            params["facets"] = json!(["SERVICE"]);
+            function
+                .run_directory_request_json(directory.path(), &params)
+                .unwrap()
+        };
+        let check_analysis = |response: &Value, suffix: &str, count: u64| {
+            assert_eq!(
+                response_facet_count(response, &format!("facets{suffix}"), "SERVICE", "delta"),
+                count,
+            );
+            assert_eq!(
+                response_histogram_total(response, &format!("histogram{suffix}"), "delta"),
+                count,
+            );
+        };
+        let full = query(json!({}));
+        check_analysis(&full, "", 4);
+        let key = full["pagination"]["column"].as_str().unwrap();
+        for (direction, cursors) in [
+            ("backward", &[events[1].0, events[0].0][..]),
+            ("forward", &[events[3].0][..]),
+        ] {
+            let mut params = json!({"direction": direction, "anchor": anchor, "last": 2});
+            let response = query(params.clone());
+            assert_eq!(response_column_u64s(&response, key), cursors);
+            assert_eq!(response["items"]["matched"], json!(cursors.len()));
+            params["data_only"] = json!(true);
+            let data_only = query(params.clone());
+            assert_eq!(response_column_u64s(&data_only, key), cursors);
+            for name in [
+                "facets",
+                "histogram",
+                "items",
+                "facets_delta",
+                "histogram_delta",
+                "items_delta",
+            ] {
+                assert!(data_only.get(name).is_none(), "{name}");
+            }
+            params["delta"] = json!(true);
+            let delta = query(params);
+            assert_eq!(response_column_u64s(&delta, key), cursors);
+            check_analysis(&delta, "_delta", cursors.len() as u64);
+            check_analysis(&response, "", 4);
+        }
+        let tail = query(json!({
+            "anchor": anchor, "if_modified_since": anchor, "tail": true, "data_only": true, "delta": true
+        }));
+        check_analysis(&tail, "_delta", 1);
+        assert_eq!(response_column_u64s(&tail, key), [events[3].0]);
+        assert_eq!(tail["items_delta"]["matched"], 1);
     }
 
     fn write_source_realtime_delta_journal(
