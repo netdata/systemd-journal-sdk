@@ -490,11 +490,7 @@ func parseNetdataRequestMode(object map[string]any, config NetdataFunctionConfig
 	delta := dataOnly && getJSONBool(object, "delta", false)
 	tail := dataOnly && ifModifiedSince != 0 && getJSONBool(object, "tail", false)
 	sampling := getJSONUint64(object, "sampling", defaultNetdataItemsSampling)
-	anchorAfter, anchorBefore := afterUsec, beforeUsec
-	if observedTimePaging {
-		anchorAfter, anchorBefore = nil, nil
-	}
-	anchor, direction := requestAnchorAndDirection(object, tail, direction, anchorAfter, anchorBefore)
+	anchor, direction := requestAnchorAndDirection(object, tail, direction, afterUsec, beforeUsec, observedTimePaging)
 	requestedLimit := requestLimit(object)
 	limit := requestedLimit
 	if limit < 2 {
@@ -3243,17 +3239,18 @@ func requestDirection(object map[string]any) Direction {
 	}
 }
 
-func requestAnchorAndDirection(object map[string]any, tail bool, direction Direction, after, before *uint64) (ExplorerAnchor, Direction) {
+func requestAnchorAndDirection(object map[string]any, tail bool, direction Direction, after, before *uint64, observedTimePaging bool) (ExplorerAnchor, Direction) {
 	anchor := DefaultExplorerAnchor()
-	if value, ok := getJSONUint64OK(object, "anchor"); ok {
-		if value != 0 {
-			anchor = RealtimeExplorerAnchor(normalizeTimestampToUsec(value))
+	if value, ok := getJSONUint64OK(object, "anchor"); ok && value != 0 {
+		if !observedTimePaging {
+			value = normalizeTimestampToUsec(value)
 		}
+		anchor = RealtimeExplorerAnchor(value)
 	}
 	if tail && anchor.Kind == ExplorerAnchorRealtime {
 		return anchor, DirectionBackward
 	}
-	if anchorOutsideWindow(anchor, after, before) {
+	if !observedTimePaging && anchorOutsideWindow(anchor, after, before) {
 		return DefaultExplorerAnchor(), DirectionBackward
 	}
 	return anchor, direction

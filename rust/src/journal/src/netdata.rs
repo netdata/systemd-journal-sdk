@@ -1475,16 +1475,9 @@ impl NetdataRequest {
             object,
             tail,
             direction,
-            if observed_time_paging {
-                None
-            } else {
-                after_realtime_usec
-            },
-            if observed_time_paging {
-                None
-            } else {
-                before_realtime_usec
-            },
+            after_realtime_usec,
+            before_realtime_usec,
+            observed_time_paging,
         );
         let requested_limit = request_limit(object);
         let limit = requested_limit.max(2);
@@ -3652,16 +3645,19 @@ fn request_anchor_and_direction(
     direction: Direction,
     after_realtime_usec: Option<u64>,
     before_realtime_usec: Option<u64>,
+    observed_time_paging: bool,
 ) -> (ExplorerAnchor, Direction) {
-    let anchor = get_u64(object, "anchor")
-        .filter(|value| *value != 0)
-        .map(normalize_timestamp_to_usec)
-        .map(ExplorerAnchor::Realtime)
-        .unwrap_or(ExplorerAnchor::Auto);
+    let anchor = match get_u64(object, "anchor") {
+        None | Some(0) => ExplorerAnchor::Auto,
+        Some(cursor) if observed_time_paging => ExplorerAnchor::Realtime(cursor),
+        Some(value) => ExplorerAnchor::Realtime(normalize_timestamp_to_usec(value)),
+    };
     if tail && matches!(anchor, ExplorerAnchor::Realtime(_)) {
         return (anchor, Direction::Backward);
     }
-    if anchor_outside_window(anchor, after_realtime_usec, before_realtime_usec) {
+    if !observed_time_paging
+        && anchor_outside_window(anchor, after_realtime_usec, before_realtime_usec)
+    {
         (ExplorerAnchor::Auto, Direction::Backward)
     } else {
         (anchor, direction)
@@ -7008,7 +7004,7 @@ mod tests {
     fn observed_time_one_sided_microseconds() {
         let directory = TempDir::new().unwrap();
         let cutoff = 1_720_000_000_500_000u64;
-        let earliest = cutoff - 600_000_000 + 1; // First microsecond of the default 600-second window.
+        let earliest = cutoff - 600_000_000 + 1; // First included microsecond when after is omitted.
         let future = (unix_now_seconds() as u64 + 86400) * 1_000_000;
         for (i, observed) in [
             earliest - 1,
@@ -7046,6 +7042,35 @@ mod tests {
                 want,
                 "{request}"
             );
+        }
+    }
+
+    #[test]
+    fn observed_time_cursor_below_bound_threshold() {
+        let directory = TempDir::new().unwrap();
+        let end = 1_000_000_000_000u64;
+        write_named_netdata_test_journal(directory.path(), "early.journal", 4, end - 3);
+        let function =
+            NetdataJournalFunction::systemd_journal_plugin_compatible().with_observed_time_paging();
+        let older = &[end - 2, end - 3][..];
+        let newer = &[end, end - 1][..];
+        for (direction, anchor_index, pages) in [
+            ("backward", 1, [newer, older, &[][..]]),
+            ("forward", 0, [older, newer, &[][..]]),
+        ] {
+            let mut request = json!({"before": end, "last": 2, "direction": direction});
+            for want in pages {
+                let response = function
+                    .run_directory_request_json(directory.path(), &request)
+                    .unwrap();
+                let key = response["pagination"]["column"].as_str().unwrap();
+                let cursors = response_column_u64s(&response, key);
+                assert_eq!(cursors, want, "{request}");
+                if !cursors.is_empty() {
+                    request["anchor"] = json!(cursors[anchor_index]);
+                    request["data_only"] = json!(true);
+                }
+            }
         }
     }
 

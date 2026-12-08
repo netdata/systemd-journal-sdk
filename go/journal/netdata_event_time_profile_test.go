@@ -58,7 +58,7 @@ func TestNetdataObservedPagingNormalizesMissingTimeBounds(t *testing.T) {
 
 func TestNetdataObservedPagingOneSidedMicroseconds(t *testing.T) {
 	const cutoff = uint64(1_720_000_000_500_000)
-	const earliest = cutoff - 600_000_000 + 1 // First microsecond of the default 600-second window.
+	const earliest = cutoff - 600_000_000 + 1 // First included microsecond when after is omitted.
 	future := uint64(time.Now().Add(24 * time.Hour).UnixMicro())
 	var entries []explorerTestEntry
 	for _, observed := range []uint64{earliest - 1, earliest, cutoff - 1, cutoff, cutoff + 1, future} {

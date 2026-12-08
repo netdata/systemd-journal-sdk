@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -106,5 +107,42 @@ func assertObservedTimePageWalk(t *testing.T, query func(map[string]any) map[str
 	}
 	if len(seen) != 4 || seen["previous"] != 1 || seen["a"] != 1 || seen["b"] != 1 || seen["c"] != 1 {
 		t.Errorf("%s pages returned %v", direction, seen)
+	}
+}
+
+func TestNetdataObservedTimeCursorBelowBoundThreshold(t *testing.T) {
+	const end = uint64(1_000_000_000_000)
+	var entries []explorerTestEntry
+	for stamp := end - 3; stamp <= end; stamp++ {
+		entries = append(entries, explorerTestEntry{stamp, [][]byte{[]byte("MESSAGE=test")}})
+	}
+	dir := filepath.Dir(createExplorerRawJournal(t, entries))
+	fn := SystemdJournalPluginCompatibleNetdataFunction().WithObservedTimePaging()
+	older, newer := []uint64{end - 2, end - 3}, []uint64{end, end - 1}
+	for _, tc := range []struct {
+		direction   string
+		anchorIndex int
+		pages       [][]uint64
+	}{
+		{"backward", 1, [][]uint64{newer, older, nil}},
+		{"forward", 0, [][]uint64{older, newer, nil}},
+	} {
+		t.Run(tc.direction, func(t *testing.T) {
+			request := map[string]any{"before": end, "last": 2, "direction": tc.direction}
+			for i, want := range tc.pages {
+				response, err := fn.RunDirectoryRequestJSON(dir, request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cursors := responseColumnUint64s(t, response, responsePaginationColumn(response))
+				if !slices.Equal(cursors, want) {
+					t.Fatalf("page %d: cursors = %v, want %v", i+1, cursors, want)
+				}
+				if len(cursors) != 0 {
+					request["anchor"] = cursors[tc.anchorIndex]
+					request["data_only"] = true
+				}
+			}
+		})
 	}
 }

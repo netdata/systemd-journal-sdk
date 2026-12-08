@@ -949,6 +949,9 @@ SDK column-catalog policy:
 - An application reading one SDK Log chain can opt into observed-time paging.
   This uses source time for the inclusive window and histogram, keeps displayed
   ties and advertises the unique journal realtime as its numeric page cursor.
+  For `after` and `before`, values of 1,000,000,000,000 or greater are Unix
+  microseconds. Smaller values follow the seconds rules above. The returned
+  cursor is always a journal microsecond value and is consumed verbatim.
   With one absolute microsecond endpoint, a missing or zero `before` ends at the
   last microsecond of the current second. A missing or zero `after` starts the
   inclusive 600-second window ending at the supplied `before`.

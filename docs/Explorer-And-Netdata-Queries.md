@@ -136,18 +136,25 @@ SDK uses that value when it is positive and precedes commit time. Otherwise it
 uses commit time. In Go, keep the query returned by `WithObservedTimePaging()`.
 Replacing its `Profile` changes the display formatting and preserves the selected paging mode.
 
-The incident window, displayed `timestamp`, facets and histogram use the
-observed time. For absolute incident bounds, seconds include the entire
-boundary second and microseconds are inclusive. An `after`-only microsecond
-query runs from that instant through the current second. A `before`-only
-microsecond query covers the 600 seconds ending at that instant. An explicit
-zero for the other endpoint has the same effect as omitting it. The normalized
-request reports both bounds as `after_usec` and `before_usec`.
-Page order and row identity use the hidden `journal_timestamp`
-column. Read the column name from `pagination.column` and return its value
-unchanged as the exclusive `anchor`. Continue using the same incident bounds
-when the cursor falls beyond the end of the selected second. Both page
-directions can return several rows with the same displayed timestamp.
+The incident window, displayed `timestamp`, facets and histogram use observed
+time. For `after` and `before`, values of 1,000,000,000,000 or greater are Unix
+microseconds. The earliest exact microsecond bound is January 12, 1970 at
+13:46:40 UTC. Smaller values use the existing seconds rules, including relative
+times. Absolute second bounds include the whole boundary second. Microsecond
+bounds include the specified instant.
+
+With only a microsecond `after`, the window ends at the end of the current
+second. With only a microsecond `before`, the window covers the 600 seconds
+ending at that instant. Zero has the same effect as omitting that endpoint.
+When both bounds are omitted or zero, the default window is one hour. The
+normalized request reports both bounds as `after_usec` and `before_usec`.
+
+Page order and row identity use the hidden `journal_timestamp` column. Read
+the column name from `pagination.column` and pass its value back unchanged as
+the exclusive `anchor`. Cursors are always in microseconds, including values
+below the bound threshold. Keep the same incident bounds when the cursor falls
+beyond the end of the selected second. Both page directions can return
+several rows with the same displayed timestamp.
 
 Full responses count facets and histogram values across the entire incident
 window even when an anchor limits the rows and page counters. Row-only pages
