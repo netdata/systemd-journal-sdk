@@ -2902,7 +2902,9 @@ fn delta_scan_can_stop(
 ) -> bool {
     let mut page_window = page_window.borrow_mut();
     page_window.observe(realtime_usec);
-    request.data_only
+    // Exact delta aggregates include matches beyond the retained rows.
+    !request.observed_time_paging
+        && request.data_only
         && request.delta
         && rows_matched % DATA_ONLY_CHECK_EVERY_ROWS == 0
         && page_window.can_stop_delta_file(realtime_usec, realtime_delta_usec)
@@ -7133,6 +7135,75 @@ mod tests {
         check_analysis(&tail, "_delta", 1);
         assert_eq!(response_column_u64s(&tail, key), [events[3].0]);
         assert_eq!(tail["items_delta"]["matched"], 1);
+    }
+
+    fn check_observed_delta_page(
+        direction: &str,
+        tail: bool,
+        anchor: u64,
+        page: [u64; 2],
+        counts: [u64; 2],
+    ) {
+        let directory = TempDir::new().unwrap();
+        let start = 1_755_000_000_000_000u64;
+        let stamp = |i: u64| start + i * 50_000;
+        write_stepped_netdata_test_journal(directory.path(), "delta.journal", 601, start, 50_000);
+        let function =
+            NetdataJournalFunction::systemd_journal_plugin_compatible().with_observed_time_paging();
+        let query = |params: &Value| {
+            function
+                .run_directory_request_json(directory.path(), params)
+                .unwrap()
+        };
+        let mut params = json!({
+            "after": start + 1, "before": stamp(600), "last": 2, "direction": direction,
+            "anchor": stamp(anchor), "data_only": true, "delta": true,
+            "histogram": "SERVICE", "facets": ["SERVICE"],
+        });
+        if tail {
+            params["tail"] = json!(true);
+            params["if_modified_since"] = json!(start);
+        }
+        let response = query(&params);
+        assert_eq!(response["status"], 200);
+        assert_eq!(response["partial"], false);
+        let cursors = response_column_u64s(&response, "journal_timestamp");
+        assert_eq!(cursors, page.map(stamp));
+        assert_eq!(
+            response["items_delta"]["matched"],
+            counts.iter().sum::<u64>()
+        );
+        for (service, count) in ["even", "odd"].into_iter().zip(counts) {
+            assert_eq!(
+                response_facet_count(&response, "facets_delta", "SERVICE", service),
+                count
+            );
+            assert_eq!(
+                response_histogram_total(&response, "histogram_delta", service),
+                count
+            );
+        }
+        if tail {
+            assert_eq!(response["last_modified"], stamp(600));
+            params["anchor"] = json!(cursors[0]);
+            params["if_modified_since"] = response["last_modified"].clone();
+            assert_eq!(query(&params)["status"], 304);
+        }
+    }
+
+    #[test]
+    fn observed_time_delta_beyond_page_tail() {
+        check_observed_delta_page("backward", true, 0, [600, 599], [300, 300]);
+    }
+
+    #[test]
+    fn observed_time_delta_beyond_page_forward() {
+        check_observed_delta_page("forward", false, 101, [103, 102], [250, 249]);
+    }
+
+    #[test]
+    fn observed_time_delta_beyond_page_backward() {
+        check_observed_delta_page("backward", false, 401, [400, 399], [200, 200]);
     }
 
     fn write_source_realtime_delta_journal(

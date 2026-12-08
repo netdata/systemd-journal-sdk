@@ -146,7 +146,10 @@ directions can return several rows with the same displayed timestamp.
 Full responses count facets and histogram values across the entire incident
 window even when an anchor limits the rows and page counters. Row-only pages
 use `data_only`. When `delta` is also enabled, counts are scoped to the cursor
-range so a tail poll can add them to the previous result.
+range so a tail poll can add them to the previous result. For example, a
+completed tail poll with 600 matches and a two-row page returns two rows and
+counts all 600. In either paging direction, the SDK continues scanning for
+matches after the page fills.
 
 Exact counts disable sampling. A later file can contain delayed entries for
 an older incident, so a full query may read newer files until it reaches the

@@ -1120,7 +1120,8 @@ func configureNetdataExplorerControl(request netdataRequest, order netdataJourna
 	realtimeDelta := order.JournalVsRealtimeDeltaUsec
 	control.SetMatchedRowCallback(func(realtimeUsec, rowsMatched uint64) bool {
 		pageWindow.observe(realtimeUsec)
-		return request.DataOnly && request.Delta &&
+		// Exact delta aggregates include matches beyond the retained rows.
+		return !request.observedTimePaging && request.DataOnly && request.Delta &&
 			rowsMatched%netdataDataOnlyCheckEveryRows == 0 &&
 			pageWindow.canStopDeltaFile(realtimeUsec, realtimeDelta)
 	})

@@ -949,6 +949,9 @@ SDK column-catalog policy:
 - An application reading one SDK Log chain can opt into observed-time paging.
   This uses source time for the inclusive window and histogram, keeps displayed
   ties and advertises the unique journal realtime as its numeric page cursor.
+  A completed observed-time delta counts every match in its cursor range,
+  including matches beyond the retained page in either direction and in tail mode.
+  The periodic per-file early stop applies only to the compatibility mode for deltas.
   See `docs/Explorer-And-Netdata-Queries.md` for the producer contract and scan cost.
 
 Full analysis adds:
