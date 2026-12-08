@@ -125,3 +125,47 @@ Netdata UI: `summary`, `totals`, `result`, `db`, `view`, and `agents`.
 selected time window has no values for the histogram field.
 
 The generic SDK Explorer stays separate from Netdata-specific response shaping.
+
+### Paging a single application journal by observed time
+
+Use Go `WithObservedTimePaging()` or Rust `with_observed_time_paging()` on the
+Netdata Logs function for a directory containing a single SDK Log chain. Its
+entry realtime must be unique across the active file and all archives. Supply
+the observed microsecond as `_SOURCE_REALTIME_TIMESTAMP` when writing. The
+SDK uses that value when it is positive and precedes commit time. Otherwise it
+uses commit time. In Go, keep the query returned by `WithObservedTimePaging()`.
+Replacing its `Profile` changes the display formatting and preserves the selected paging mode.
+
+The incident window, displayed `timestamp`, facets and histogram use observed
+time. For `after` and `before`, values of 1,000,000,000,000 or greater are Unix
+microseconds. The earliest exact microsecond bound is January 12, 1970 at
+13:46:40 UTC. Smaller values use the existing seconds rules, including relative
+times. Absolute second bounds include the whole boundary second. Microsecond
+bounds include the specified instant.
+
+With only a microsecond `after`, the window ends at the end of the current
+second. With only a microsecond `before`, the window covers the 600 seconds
+ending at that instant. Zero has the same effect as omitting that endpoint.
+When both bounds are omitted or zero, the default window is one hour. The
+normalized request reports both bounds as `after_usec` and `before_usec`.
+
+Page order and row identity use the hidden `journal_timestamp` column. Read
+the column name from `pagination.column` and pass its value back unchanged as
+the exclusive `anchor`. Cursors are always in microseconds, including values
+below the bound threshold. Keep the same incident bounds when the cursor falls
+beyond the end of the selected second. Both page directions can return
+several rows with the same displayed timestamp.
+
+Full responses count facets and histogram values across the entire incident
+window even when an anchor limits the rows and page counters. Row-only pages
+use `data_only`. When `delta` is also enabled, counts are scoped to the cursor
+range so a tail poll can add them to the previous result. For example, a
+completed tail poll with 600 matches and a two-row page returns two rows and
+counts all 600. In either paging direction, the SDK continues scanning for
+matches after the page fills.
+
+Exact counts disable sampling. A later file can contain delayed entries for
+an older incident, so a full query may read newer files until it reaches the
+deadline or the end of the journal. Keep the journal retention
+bounded. The default systemd-compatible function continues to page by
+`timestamp` and uses its existing source-time slack and sampling.

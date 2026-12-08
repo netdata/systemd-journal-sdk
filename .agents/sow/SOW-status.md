@@ -1,6 +1,10 @@
 # SOW Status
 
-Last updated: 2026-11-08
+Last updated: 2026-12-08
+
+## Completed SDK query work
+
+SOW-0185 delivered opt-in exact observed time and stable Logs pagination in Go and Rust. In observed-time mode, completed delta queries count every match in their cursor range, including rows beyond the returned page. A one-sided observed-time query preserves the supplied absolute microsecond endpoint.
 
 ## Backlog Order
 
