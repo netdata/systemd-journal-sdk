@@ -26,6 +26,7 @@ const DEFAULT_TIME_WINDOW_SECONDS: i64 = 3600;
 const DEFAULT_ITEMS_SAMPLING: u64 = 1_000_000;
 const DATA_ONLY_CHECK_EVERY_ROWS: u64 = 128;
 const API_RELATIVE_TIME_MAX_SECONDS: i64 = 3 * 365 * 86_400;
+const MIN_MICROSECOND_TIMESTAMP: i64 = 1_000_000_000_000;
 const NETDATA_MISSING_AFTER_RELATIVE_SECONDS: i64 = 600;
 const DEFAULT_HISTOGRAM_BUCKETS: usize = 150;
 const EFFECTIVELY_DISABLED_TIMEOUT_SECONDS: u64 = 100 * 365 * 24 * 60 * 60;
@@ -1463,27 +1464,7 @@ impl NetdataRequest {
         let after = get_i64(object, "after");
         let before = get_i64(object, "before");
         let (after_realtime_usec, before_realtime_usec) =
-            normalize_time_window(now_seconds, after, before);
-        let (after_realtime_usec, before_realtime_usec) = match (after, before) {
-            (Some(a), Some(b))
-                if observed_time_paging
-                    && a > API_RELATIVE_TIME_MAX_SECONDS
-                    && b > API_RELATIVE_TIME_MAX_SECONDS =>
-            {
-                let (a, b) = (a as u64, b as u64);
-                let lo = normalize_timestamp_to_usec(a);
-                let hi = normalize_timestamp_to_usec_with_rounding(b, true);
-                if lo <= hi {
-                    (Some(lo), Some(hi))
-                } else {
-                    (
-                        Some(normalize_timestamp_to_usec(b)),
-                        Some(normalize_timestamp_to_usec_with_rounding(a, true)),
-                    )
-                }
-            }
-            _ => (after_realtime_usec, before_realtime_usec),
-        };
+            request_time_window(now_seconds, after, before, observed_time_paging);
         let direction = request_direction(object);
         let if_modified_since_usec = get_u64(object, "if_modified_since").unwrap_or_default();
         let data_only = get_bool(object, "data_only").unwrap_or(false);
@@ -3755,6 +3736,47 @@ fn get_str<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     object.get(key).and_then(Value::as_str)
 }
 
+fn request_time_window(
+    now_seconds: i64,
+    after: Option<i64>,
+    before: Option<i64>,
+    observed_time_paging: bool,
+) -> (Option<u64>, Option<u64>) {
+    if observed_time_paging {
+        match (after.unwrap_or(0), before.unwrap_or(0)) {
+            (a, b) if a > API_RELATIVE_TIME_MAX_SECONDS && b > API_RELATIVE_TIME_MAX_SECONDS => {
+                let (a, b) = (a as u64, b as u64);
+                let lower = normalize_timestamp_to_usec(a);
+                let upper = normalize_timestamp_to_usec_with_rounding(b, true);
+                if lower <= upper {
+                    return (Some(lower), Some(upper));
+                }
+                return (
+                    Some(normalize_timestamp_to_usec(b)),
+                    Some(normalize_timestamp_to_usec_with_rounding(a, true)),
+                );
+            }
+            (a, 0) if a >= MIN_MICROSECOND_TIMESTAMP => {
+                return (
+                    Some(a as u64),
+                    Some(normalize_timestamp_to_usec_with_rounding(
+                        now_seconds as u64,
+                        true,
+                    )),
+                );
+            }
+            (0, b) if b >= MIN_MICROSECOND_TIMESTAMP => {
+                let upper = b as u64;
+                // Both ends are inclusive, so a 600-second window spans 599,999,999 microseconds.
+                let lower = upper - NETDATA_MISSING_AFTER_RELATIVE_SECONDS as u64 * 1_000_000 + 1;
+                return (Some(lower), Some(upper));
+            }
+            _ => {}
+        }
+    }
+    normalize_time_window(now_seconds, after, before)
+}
+
 fn normalize_time_window(
     now_seconds: i64,
     after: Option<i64>,
@@ -3900,7 +3922,7 @@ fn normalize_timestamp_to_usec(value: u64) -> u64 {
 }
 
 fn normalize_timestamp_to_usec_with_rounding(value: u64, end_of_second: bool) -> u64 {
-    if value >= 1_000_000_000_000 {
+    if value >= MIN_MICROSECOND_TIMESTAMP as u64 {
         value
     } else if end_of_second {
         value.saturating_mul(1_000_000).saturating_add(999_999)
@@ -6979,6 +7001,51 @@ mod tests {
                 cursor: cursor.to_string(),
                 payloads: Vec::new(),
             },
+        }
+    }
+
+    #[test]
+    fn observed_time_one_sided_microseconds() {
+        let directory = TempDir::new().unwrap();
+        let cutoff = 1_720_000_000_500_000u64;
+        let earliest = cutoff - 600_000_000 + 1; // First microsecond of the default 600-second window.
+        let future = (unix_now_seconds() as u64 + 86400) * 1_000_000;
+        for (i, observed) in [
+            earliest - 1,
+            earliest,
+            cutoff - 1,
+            cutoff,
+            cutoff + 1,
+            future,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            write_source_realtime_delta_journal(
+                directory.path(),
+                &format!("part{i}.journal"),
+                observed + 10,
+                observed,
+            );
+        }
+        let function =
+            NetdataJournalFunction::systemd_journal_plugin_compatible().with_observed_time_paging();
+        let after_rows = [cutoff + 1, cutoff];
+        let before_rows = [cutoff, cutoff - 1, earliest];
+        for (request, want) in [
+            (json!({"after": cutoff}), &after_rows[..]),
+            (json!({"after": cutoff, "before": 0}), &after_rows[..]),
+            (json!({"before": cutoff}), &before_rows[..]),
+            (json!({"after": 0, "before": cutoff}), &before_rows[..]),
+        ] {
+            let response = function
+                .run_directory_request_json(directory.path(), &request)
+                .unwrap();
+            assert_eq!(
+                response_column_u64s(&response, "timestamp"),
+                want,
+                "{request}"
+            );
         }
     }
 

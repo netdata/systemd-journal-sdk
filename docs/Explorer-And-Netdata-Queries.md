@@ -137,7 +137,13 @@ uses commit time. In Go, keep the query returned by `WithObservedTimePaging()`.
 Replacing its `Profile` changes the display formatting and preserves the selected paging mode.
 
 The incident window, displayed `timestamp`, facets and histogram use the
-observed time. For absolute incident bounds, seconds include the entire boundary second and microseconds are inclusive. The normalized request reports both bounds as `after_usec` and `before_usec`. Page order and row identity use the hidden `journal_timestamp`
+observed time. For absolute incident bounds, seconds include the entire
+boundary second and microseconds are inclusive. An `after`-only microsecond
+query runs from that instant through the current second. A `before`-only
+microsecond query covers the 600 seconds ending at that instant. An explicit
+zero for the other endpoint has the same effect as omitting it. The normalized
+request reports both bounds as `after_usec` and `before_usec`.
+Page order and row identity use the hidden `journal_timestamp`
 column. Read the column name from `pagination.column` and return its value
 unchanged as the exclusive `anchor`. Continue using the same incident bounds
 when the cursor falls beyond the end of the selected second. Both page

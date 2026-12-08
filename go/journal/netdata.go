@@ -23,6 +23,7 @@ const (
 	defaultNetdataTimeWindowSeconds           = int64(3600)
 	defaultNetdataItemsSampling               = uint64(1_000_000)
 	netdataDataOnlyCheckEveryRows             = uint64(128)
+	minMicrosecondTimestamp                   = 1_000_000_000_000
 	netdataRelativeTimeMaxSeconds             = int64(3 * 365 * 86_400)
 	netdataMissingAfterRelativeSeconds        = int64(600)
 	netdataDefaultHistogramBuckets            = 150
@@ -482,18 +483,7 @@ func parseNetdataRequest(object map[string]any, config NetdataFunctionConfig) (n
 func parseNetdataRequestMode(object map[string]any, config NetdataFunctionConfig, observedTimePaging bool) (netdataRequest, error) {
 	nowSeconds := unixNowSeconds()
 	info := getJSONBool(object, "info", false)
-	after, hasAfter := getJSONInt64(object, "after")
-	before, hasBefore := getJSONInt64(object, "before")
-	afterUsec, beforeUsec := normalizeNetdataTimeWindow(nowSeconds, optionalI64(after, hasAfter), optionalI64(before, hasBefore))
-	if observedTimePaging && after > netdataRelativeTimeMaxSeconds && before > netdataRelativeTimeMaxSeconds {
-		lower := normalizeTimestampToUsec(uint64(after))
-		upper := normalizeTimestampToUsecWithRounding(uint64(before), true)
-		if lower > upper {
-			lower = normalizeTimestampToUsec(uint64(before))
-			upper = normalizeTimestampToUsecWithRounding(uint64(after), true)
-		}
-		afterUsec, beforeUsec = &lower, &upper
-	}
+	afterUsec, beforeUsec := netdataRequestTimeWindow(object, nowSeconds, observedTimePaging)
 	direction := requestDirection(object)
 	ifModifiedSince := getJSONUint64(object, "if_modified_since", 0)
 	dataOnly := getJSONBool(object, "data_only", false)
@@ -3423,6 +3413,33 @@ func optionalI64(value int64, ok bool) *int64 {
 	return &value
 }
 
+func netdataRequestTimeWindow(object map[string]any, nowSeconds int64, observedTimePaging bool) (*uint64, *uint64) {
+	after, hasAfter := getJSONInt64(object, "after")
+	before, hasBefore := getJSONInt64(object, "before")
+	if observedTimePaging {
+		switch {
+		case after > netdataRelativeTimeMaxSeconds && before > netdataRelativeTimeMaxSeconds:
+			lower := normalizeTimestampToUsec(uint64(after))
+			upper := normalizeTimestampToUsecWithRounding(uint64(before), true)
+			if lower > upper {
+				lower = normalizeTimestampToUsec(uint64(before))
+				upper = normalizeTimestampToUsecWithRounding(uint64(after), true)
+			}
+			return &lower, &upper
+		case after >= minMicrosecondTimestamp && before == 0:
+			lower := uint64(after)
+			upper := normalizeTimestampToUsecWithRounding(uint64(nowSeconds), true)
+			return &lower, &upper
+		case after == 0 && before >= minMicrosecondTimestamp:
+			upper := uint64(before)
+			// Both ends are inclusive, so a 600-second window spans 599,999,999 microseconds.
+			lower := upper - uint64(netdataMissingAfterRelativeSeconds)*1_000_000 + 1
+			return &lower, &upper
+		}
+	}
+	return normalizeNetdataTimeWindow(nowSeconds, optionalI64(after, hasAfter), optionalI64(before, hasBefore))
+}
+
 func normalizeNetdataTimeWindow(nowSeconds int64, afterInput, beforeInput *int64) (*uint64, *uint64) {
 	after := int64(0)
 	before := int64(0)
@@ -3576,7 +3593,7 @@ func normalizeTimestampToUsec(value uint64) uint64 {
 }
 
 func normalizeTimestampToUsecWithRounding(value uint64, endOfSecond bool) uint64 {
-	if value >= 1_000_000_000_000 {
+	if value >= minMicrosecondTimestamp {
 		return value
 	}
 	if endOfSecond {

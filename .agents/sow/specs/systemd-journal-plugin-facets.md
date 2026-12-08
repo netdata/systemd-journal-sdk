@@ -949,6 +949,9 @@ SDK column-catalog policy:
 - An application reading one SDK Log chain can opt into observed-time paging.
   This uses source time for the inclusive window and histogram, keeps displayed
   ties and advertises the unique journal realtime as its numeric page cursor.
+  With one absolute microsecond endpoint, a missing or zero `before` ends at the
+  last microsecond of the current second. A missing or zero `after` starts the
+  inclusive 600-second window ending at the supplied `before`.
   A completed observed-time delta counts every match in its cursor range,
   including matches beyond the retained page in either direction and in tail mode.
   The periodic per-file early stop applies only to the compatibility mode for deltas.
