@@ -4,7 +4,7 @@ Last updated: 2026-12-08
 
 ## Completed SDK query work
 
-SOW-0185 delivered opt-in exact observed time and stable Logs pagination in Go and Rust. Completed delta queries count every match in their cursor range, including rows beyond the returned page.
+SOW-0185 delivered opt-in exact observed time and stable Logs pagination in Go and Rust. In observed-time mode, completed delta queries count every match in their cursor range, including rows beyond the returned page.
 
 ## Backlog Order
 
