@@ -4,7 +4,7 @@
 
 Status: completed
 
-Sub-state: reopened 2026-12-05 for the PR #31 review round (decisions 8-12 below); reopened again 2026-12-06 for decision 13 after CI failed, and completed the same day; reopened 2026-12-07 for decisions 14-15 from the fourth bot round, and completed the same day; ships as one pull request.
+Sub-state: reopened 2026-12-05 for the PR #31 review round (decisions 8-12 below); reopened again 2026-12-06 for decision 13 after CI failed, and completed the same day; reopened 2026-12-07 for decisions 14-15 from the fourth bot round, and completed the same day; reopened 2026-12-08 for decisions 16-17 from the sixth bot round, and completed the same day; ships as one pull request.
 
 ## Requirements
 
@@ -291,8 +291,9 @@ each verified against the code; systemd v262 and the Netdata plugin at
     creation; not per event insert, which was O(n) per event under the
     write lock). A route that now leads elsewhere is re-registered with a
     fresh (unindexed) time range, or dropped when another registration
-    already reaches its new target. Alias checks are a single map lookup
-    again. Creating a symlink inside a watched tree also triggers the
+    already reaches its new target. Alias checks are a route-map lookup
+    plus at most two path resolutions (the checked path, and the matching
+    registered route), with no walk over registered routes. Creating a symlink inside a watched tree also triggers the
     refresh, so a retarget is seen without waiting for a scan.
 15. 2026-12-07 (user), same round: **B, a replaced file drops the old
     registration.** The registry records each registered file's identity
@@ -303,6 +304,34 @@ each verified against the code; systemd v262 and the Netdata plugin at
     file at the resolved path still keeps the registration. A scan also
     re-registers a registered file whose identity changed. Before this PR
     the second route's registration kept the old range the same way.
+16. 2026-12-08 (user, long-term-best), sixth bot round on 309c933: **B, fix
+    all findings in this PR.** A journal-file symlink retargeted by a create
+    or rename goes through the same refresh as directory symlinks, and an
+    insert drops the file's previous route entry. A refresh that moved a
+    route reconciles the other watched directories, so a suppressed route
+    to the displaced target takes over. A retargeted route is dropped as a
+    duplicate only when the registration reaching its new target still
+    resolves there. A scan checks the identity of every registered file it
+    reaches, not only those lexically below the scanned directory.
+17. 2026-12-08 (user, long-term-best): **A, record the source file's
+    identity end to end.** Investigating the stale index result showed a
+    wider gap: the index cache key holds only the path, and an archived
+    file's cached index never expires (`journal-index/src/file_index.rs`
+    `is_fresh`), so a different file later at the same path got the old
+    file's histogram, facet bitmaps and entry offsets, and its time range
+    was written back to the registry. `FileIdentity` (device, inode,
+    creation time) becomes public next to `File`; `FileIndex` records the
+    identity of the file it indexed (one `stat` before opening it, so a
+    replacement in between can only cause a recompute); the engine accepts
+    a cached index only when its identity matches the registry's current
+    identity for the file (no per-query I/O); `Registry::update_time_range`
+    takes the index's identity and ignores a result for a file that is no
+    longer the registered one. `CACHE_VERSION` goes from 5 to 6 (one
+    reindex after upgrading); the `update_time_range` signature change is a
+    breaking change for the next 0.x minor release. Active-name files were
+    not affected (they count as online, so their cache entries expire after
+    one second). Go has no registry or index cache, so there is no Go
+    surface.
 
 ## Plan
 
@@ -448,23 +477,47 @@ Failure handling:
     per scan, before each event insert and when a symlink is created in a
     watched tree: a retargeted route is registered again with a fresh time
     range, or dropped when its new target is already registered. Alias
-    checks are a single lookup again.
+    checks no longer walk the registered routes.
   - Registered files record their identity (device, inode, creation time).
     A removal or rename under another route drops the registration when the
     file now at the resolved path is a different file, and a scan
     re-registers a file replaced at its registered path.
   - Spec: the symlink-only file-name fallback, when the time range is kept,
-    retarget and replacement handling, and that only removing the
-    registered route triggers a rescan. SOW-0185: the move-out criterion
+    retarget and replacement handling, and when a removal rescans (the
+    sixth round corrected this: a removal also rescans when a replacement
+    sits at the resolved path). SOW-0185: the move-out criterion
     needs a defined bound without an external rescan, and the rescan option
     no longer claims to cover files that come and go between two scans.
+- Sixth bot round, on 309c933 (12 threads, 2026-12-08), decisions 16 and
+  17:
+  - Decision 16: a journal-file symlink retargeted by a create or rename
+    goes through `refresh_retargeted` (it ran only for non-journal names);
+    an insert drops the file's previous route entry; a refresh that moved a
+    route rescans the watched directories, so a route suppressed for the
+    displaced target takes over; a retargeted route is dropped as a
+    duplicate only while the registration reaching its new target still
+    resolves there; a scan checks the identity of every registered file it
+    reaches through any route; an event for a registered file that was not
+    replaced no longer resets its time range.
+  - Decision 17: `FileIdentity` is public in `journal-registry`;
+    `FileIndex` records its source identity; the engine rejects a cached
+    index whose identity differs from the registry's; `update_time_range`
+    takes the identity and ignores a result for a replaced file;
+    `CACHE_VERSION` 5 to 6. While testing, a file moved into the tree from
+    outside turned out to be ignored (a one-sided rename), and removing a
+    directory symlink unregisters nothing; both are older than this PR and
+    are tracked by SOW-0185.
+  - Wording: alias checks, the scan's growth (it sorts its files) and the
+    rescan rules in this SOW and the spec; SOW-0185's Purpose and the bound
+    for the later-symlink criterion.
 - Maintainer review on 9800352 (2026-12-07), handled after 7deeefa:
   - Blocking: `watch_directory` was quadratic (measured up to 90 s for 4,000
     files behind a symlink). 7deeefa had already removed the per-file
     recheck; this round also removes the per-event refresh, refreshes only
     routes a scan did not just resolve, reuses the scan's resolved paths for
     alias checks and inserts, and keeps a reverse map so a removal no longer
-    walks every route. Measured below: linear.
+    walks every route. Measured below: time grows in proportion to the
+    number of files for the measured inputs.
   - Non-blocking: a watched directory reached through a symlink below
     another watched directory had stopped getting its own watch (`covers`
     follows symlinks since this PR), so files created behind a symlink made
@@ -595,13 +648,36 @@ Real-use evidence:
   | 10,000 | no | 147 ms | - | 308 ms |
   | 10,000 | yes | 161 ms | - | 337 ms |
 
-  Time is linear in the number of files. The remaining cost over base is
+  For these inputs time grows in proportion to the number of files (the
+  scan also sorts the files, O(n log n), which these sizes do not show).
+  The remaining cost over base is
   per file, paid once at registration: one path resolution (about 90 ms
   per 10,000 files; decision 13 registers each file once by its resolved
   path, as systemd keys files) and one `stat` for the file identity (about
   70 ms per 10,000 files; decision 15). Accepted as the cost of those
   decisions; a later scan of already registered files adds one `stat` per
   registered file for the replacement check.
+- Sixth round (registry, index, engine, spec, SOWs, 2026-12-08): registry
+  suite (63 tests) passes 3 times in a row; the engine test
+  `replaced_file_is_not_served_from_the_old_files_cached_index` passes 3
+  times in a row; `cargo test --workspace` 807 passed, 0 failed; fmt clean;
+  clippy has one finding in a touched crate, `items_after_test_module` at
+  `repository/file.rs`, which predates this PR; duplication gate OK; lizard
+  clean. Each new test fails with only its fix disabled:
+  `replaced_file_is_not_served_from_the_old_files_cached_index` (engine
+  identity check), `time_range_from_replaced_file_is_ignored`
+  (`update_time_range` guard), `retarget_restores_suppressed_route_to_old_target`
+  (journal-file symlink refresh, and separately the rescan after a move),
+  `dead_registration_does_not_hide_retargeted_route` (route validation),
+  `overlapping_scan_drops_time_range_of_replaced_file` (identity check for
+  reached files) and `reinserted_route_drops_previous_resolution` (insert
+  drops the previous route). `retargeted_journal_file_symlink_drops_old_time_range`
+  also passes with the symlink refresh disabled, because the identity check
+  catches the same case; it guards the end-to-end behavior. The scan
+  benchmark (same method, best of 3, same session) shows no regression
+  against the previous round's ratio: 10,000 files 146 ms vs base 74 ms
+  without a symlink, 172 ms vs 93 ms with one (the host ran faster than on
+  2026-12-07, so compare ratios, not absolute times).
 - Decision 13 change (registry only): the registry suite passed 5 times in
   a row; clippy has no finding on the changed lines; `cargo fmt --check`
   clean; duplication gate OK; lizard reports no function over 20 in the
@@ -631,9 +707,11 @@ Reviewer findings:
   7. PR #31 round: alias checks are one lookup of the file's resolved path
      in the registry's route map, reusing the path the scan resolved.
      Retargeted routes are found by resolving only the symlinked routes a
-     scan did not just resolve, once per scan and on symlink creation, so a
-     scan stays linear in the number of journals (9800352 was quadratic;
-     measured above). Replacement checks add one `stat` per registered file
+     scan did not just resolve, once per scan and on symlink creation, so
+     the work per scan no longer grows with the square of the number of
+     journals (9800352 did; measured above), apart from sorting the scanned
+     files. A retarget that moved a registration also rescans the watched
+     directories, which is rare. Replacement checks add one `stat` per registered file
      per scan and one per removal under another route. Scans resolve each
      journal file once.
 - External reviewers were not used.

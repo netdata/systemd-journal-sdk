@@ -142,25 +142,34 @@ does not claim that a particular version has been published.
   leads to the same file; otherwise the registration is replaced and the
   file is indexed again. A registered route through a symlink that now leads
   to another file (a retargeted symlink) is registered again with a fresh
-  time range, or dropped when another registration already reaches its new
-  target; this is checked on each scan (skipping routes the scan just
-  resolved) and when a symlink is created inside a watched tree, so alias
-  checks stay a single lookup and a scan stays linear in the number of
-  journal files. A file replaced at its
-  registered path (a different device, inode or creation time) is registered
-  again by the next scan. Events are matched by resolved path: a creation
-  under another route of a registered file is ignored; a removal under the
-  registered route, or under another route once the file is gone or replaced
-  by a different file, unregisters it; removing the registered symlink route
-  while the file survives rescans the watched directories so a remaining
-  route takes over (removing an unregistered route rescans nothing). Renames
-  are handled when notify reports both paths; a journal file moved out of the
-  watched tree (a rename reported with only its old path) stays registered
-  until a rescan (tracked by SOW-0185). A directory reached only through
+  time range, or dropped when the registration reaching its new target still
+  leads there. This is checked on each scan (skipping routes the scan just
+  resolved) and when a symlink to a directory or a journal file is created
+  inside a watched tree, not per event, so alias checks need no walk over
+  registered routes and the work per scan grows with the number of journal
+  files (plus sorting them). A retarget that moved a registration rescans the
+  watched directories, so a route the registry suppressed for the old target
+  takes over. A file replaced at its registered path (a different device,
+  inode or creation time) is registered again by the next scan that reaches
+  it through any watched directory, or by a create or rename event for its
+  path. Events are matched by resolved path: a creation under another route
+  of a registered file is ignored, as is a creation for a registered file
+  that was not replaced; a removal under the registered route, or under
+  another route once the file is gone or replaced by a different file,
+  unregisters it. When the file still exists after such a removal (only the
+  registered route went away, or a replacement now sits at the resolved
+  path), the watched directories are rescanned so a remaining route takes
+  over; a removal under an unregistered route of a file that is unchanged
+  rescans nothing, and removing a directory symlink unregisters nothing
+  (its name is not a journal file), so its files stay registered until a
+  rescan. Renames are handled when notify reports both paths; a journal file
+  moved out of the watched tree (a rename reported with only its old path)
+  stays registered, and one moved in from outside (only its new path) is not
+  registered, until a rescan (both tracked by SOW-0185). A directory reached only through
   `..`, below that depth, or through a symlink below another watched
   directory keeps its own notify watch (notify follows a symlink only when
-  it arms a watch, not one created later). A watched directory that no longer exists is dropped
-  with its files, as systemd frees a deleted journal directory; a `..` path
+  it arms a watch, not one created later). A watched directory that no
+  longer exists is dropped with its files, as systemd frees a deleted journal directory; a `..` path
   is dropped only when its own removal is reported, and one recreated before
   its removal is handled is re-armed. A rescan keeps files under a
   subdirectory it cannot read. Every watch removal the registry makes
@@ -1002,6 +1011,17 @@ Accepted reader API layers:
   (user decision 2026-11-03): a live writer links DATA before it counts the
   entry, and SDK writers before v0.9.0 could close a file with the DATA links
   of a failed append.
+  Generation 6 (SOW-0184 decision 17): `FileIndex::source()` records the
+  identity (device, inode, creation time) of the file the index was built
+  from, taken before the file is opened. The cache is keyed by path, so a
+  cached index is used only while the registry's file under that path has
+  the same identity (`Registry::file_identity`); otherwise it is rebuilt.
+  `Registry::update_time_range` takes the index's identity and ignores a
+  result for a file that is no longer the one registered, so a late index of
+  a replaced or retargeted file cannot overwrite the new file's time range.
+  Generation-5 entries miss, so every cached file reindexes once after
+  upgrade. An unknown identity on either side (a platform that reports
+  neither inode nor creation time) skips the check.
 - Rust and Go also expose explicit Explorer execution
   strategy controls through their idiomatic APIs. `ExplorerStrategy::Traversal`
   is the default and remains the behavior of each product language's ordinary

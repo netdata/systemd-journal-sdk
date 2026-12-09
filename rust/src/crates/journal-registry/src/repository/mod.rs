@@ -32,10 +32,12 @@
 pub mod collection;
 pub mod error;
 pub mod file;
+pub mod identity;
 pub mod metadata;
 
 // Re-export only the public API types
 pub use crate::repository::file::{File, Origin, Source, Status};
+pub use crate::repository::identity::FileIdentity;
 pub use crate::repository::metadata::FileInfo;
 
 // Re-export workspace-internal types (hidden from public docs)

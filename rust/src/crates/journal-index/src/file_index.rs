@@ -3,7 +3,7 @@ use crate::{
 };
 use journal_core::collections::{HashMap, HashSet};
 use journal_core::file::{CurrentRowView, JournalFile, Mmap};
-use journal_core::repository::File;
+use journal_core::repository::{File, FileIdentity};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU64;
@@ -25,6 +25,10 @@ use tracing::{error, trace};
 pub struct FileIndex {
     // The file this index was created for
     file: File,
+    // Identity of the file the index was built from; the path may lead to
+    // another file later (replaced or retargeted), which this index does
+    // not describe
+    source: Option<FileIdentity>,
     // Unix timestamp (seconds since epoch) when this index was created
     indexed_at: Seconds,
     // True if the journal file was online (state=1) when indexed
@@ -46,6 +50,7 @@ impl FileIndex {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         file: File,
+        source: Option<FileIdentity>,
         indexed_at: Seconds,
         was_online: bool,
         histogram: Histogram,
@@ -56,6 +61,7 @@ impl FileIndex {
     ) -> Self {
         Self {
             file,
+            source,
             indexed_at,
             was_online,
             histogram,
@@ -74,6 +80,13 @@ impl FileIndex {
     /// Get a reference to the journal file this index represents.
     pub fn file(&self) -> &File {
         &self.file
+    }
+
+    /// Identity of the file this index was built from, taken before the file
+    /// was opened: a replacement in between makes it differ from the file the
+    /// path leads to, so the index is rebuilt instead of trusted.
+    pub fn source(&self) -> Option<&FileIdentity> {
+        self.source.as_ref()
     }
 
     /// Get the timestamp when this index was created.

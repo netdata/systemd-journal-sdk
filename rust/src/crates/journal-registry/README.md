@@ -40,11 +40,19 @@ for file_info in files {
 }
 ```
 
-Update metadata after indexing:
+Update metadata after indexing, passing the identity of the file the index
+was built from (`FileIndex::source()` in `journal-index`):
 
 ```rust
-registry.update_time_range(&file, start_time, end_time, indexed_at, online);
+registry.update_time_range(&file, source, start_time, end_time, indexed_at, online);
 ```
+
+The registry records each registered file's identity (`FileIdentity`:
+device, inode and creation time) and ignores a result for a file that has
+since been replaced or retargeted under the same path, so a late index cannot
+give the new file the old file's time range. `Registry::file_identity`
+returns the registered identity, for example to check that a cached index
+still describes the file at its path.
 
 ## How it works
 

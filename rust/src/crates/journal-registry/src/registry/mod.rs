@@ -8,7 +8,7 @@ pub use error::RegistryError;
 
 use crate::registry::error::Result;
 use crate::repository::{MAX_SCAN_DEPTH, Repository as BaseRepository, scan_journal_tree};
-use crate::{File, FileInfo, TimeRange};
+use crate::{File, FileIdentity, FileInfo, TimeRange};
 use journal_common::Seconds;
 use journal_common::collections::{HashMap, HashSet};
 use notify::{
@@ -45,39 +45,6 @@ struct Repository {
     identities: HashMap<File, FileIdentity>,
 }
 
-/// Which file a path leads to: device, inode and, where the platform reports
-/// it, creation time (an inode number can be reused after a delete).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct FileIdentity {
-    #[cfg(unix)]
-    dev: u64,
-    #[cfg(unix)]
-    ino: u64,
-    created: Option<std::time::SystemTime>,
-}
-
-impl FileIdentity {
-    fn of(path: &Path) -> Option<Self> {
-        let metadata = std::fs::metadata(path).ok()?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            Some(Self {
-                dev: metadata.dev(),
-                ino: metadata.ino(),
-                created: metadata.created().ok(),
-            })
-        }
-        #[cfg(not(unix))]
-        {
-            // Without an inode, only the creation time can tell files apart.
-            metadata.created().ok().map(|created| Self {
-                created: Some(created),
-            })
-        }
-    }
-}
-
 impl Repository {
     /// Create a new empty repository
     fn new() -> Self {
@@ -104,6 +71,13 @@ impl Repository {
         };
 
         self.base.insert(file.clone())?;
+        // A registered route inserted again (retargeted or replaced) must not
+        // leave its previous resolution pointing at it.
+        if let Some(previous) = self.resolved.remove(&file) {
+            if self.routes.get(&previous) == Some(&file) {
+                self.routes.remove(&previous);
+            }
+        }
         if let Some(real) = real {
             self.routes.insert(real.clone(), file.clone());
             self.resolved.insert(file.clone(), real);
@@ -141,14 +115,19 @@ impl Repository {
     /// so a retargeted route does not keep the old file's indexed time range.
     /// A route whose new target another registration already reaches is
     /// dropped. Only routes that differ from their recorded resolution can
-    /// have moved, so only those are resolved.
-    fn refresh_retargeted(&mut self) {
-        self.refresh_retargeted_except(&std::collections::HashMap::new());
+    /// have moved, so only those are resolved. Returns whether a route
+    /// moved: the file it led to may now be reachable only by a route the
+    /// registry suppressed, which a rescan registers.
+    fn refresh_retargeted(&mut self) -> bool {
+        self.refresh_retargeted_except(&std::collections::HashMap::new())
     }
 
     /// As `refresh_retargeted`, skipping routes a scan just resolved to their
     /// recorded path (`confirmed` maps resolved paths to the routes found).
-    fn refresh_retargeted_except(&mut self, confirmed: &std::collections::HashMap<PathBuf, File>) {
+    fn refresh_retargeted_except(
+        &mut self,
+        confirmed: &std::collections::HashMap<PathBuf, File>,
+    ) -> bool {
         let moved: Vec<File> = self
             .routes
             .iter()
@@ -165,9 +144,15 @@ impl Repository {
                 error!("failed to remove retargeted file: {}", e);
             }
         }
+        let any_moved = !moved.is_empty();
         for file in moved {
-            let reached = std::fs::canonicalize(file.as_path())
-                .is_ok_and(|now| self.routes.contains_key(&now));
+            // The registration recorded for the new target counts only while
+            // it still leads there; a deleted route must not hide this one.
+            let reached = std::fs::canonicalize(file.as_path()).is_ok_and(|now| {
+                self.routes.get(&now).is_some_and(|other| {
+                    std::fs::canonicalize(other.as_path()).is_ok_and(|there| there == now)
+                })
+            });
             if reached {
                 continue;
             }
@@ -175,6 +160,7 @@ impl Repository {
                 error!("failed to insert retargeted file: {}", e);
             }
         }
+        any_moved
     }
 
     /// Whether `path` is another route to a registered journal file. The
@@ -556,11 +542,28 @@ impl RegistryInner {
     /// Make the registered files under `dir` match the disk. Needed wherever a
     /// notify watch changed hands, because events in between are lost.
     fn reconcile(&mut self, dir: &str) -> Result<()> {
+        if self.reconcile_pass(dir)? {
+            // A retargeted route left its old target, which another watched
+            // directory may still reach by a route this registry suppressed.
+            for other in self.watched_directories.clone() {
+                if other != dir {
+                    if let Err(e) = self.reconcile_pass(&other) {
+                        error!("failed to rescan {}: {}", other, e);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// One scan of `dir`; returns whether a registered route was found
+    /// retargeted.
+    fn reconcile_pass(&mut self, dir: &str) -> Result<bool> {
         let scan = scan_journal_tree(dir)?;
         let files = scan.files;
         info!("found {} journal files in {}", files.len(), dir);
 
-        self.repository.refresh_retargeted_except(&scan.resolved);
+        let moved = self.repository.refresh_retargeted_except(&scan.resolved);
         let found: HashSet<&str> = files.iter().map(File::path).collect();
         // Files under a watched directory this scan cannot reach (behind a
         // symlink, `..` or an unreadable component) belong to that directory's
@@ -593,21 +596,31 @@ impl RegistryInner {
             .map(|(_, file)| file.clone())
             .collect();
         // A file replaced at its registered path is registered again below,
-        // so the replacement does not keep the old file's time range.
+        // so the replacement does not keep the old file's time range. That
+        // covers every registered file this scan reaches, including ones
+        // registered under another watched directory's route.
         let replaced: HashSet<File> = self
             .repository
             .file_metadata
             .keys()
-            .filter(|file| file.as_path().starts_with(dir) && self.repository.replaced(file))
+            .filter(|file| {
+                (file.as_path().starts_with(dir)
+                    || self
+                        .repository
+                        .resolved
+                        .get(*file)
+                        .is_some_and(|real| scan.resolved.contains_key(real)))
+                    && self.repository.replaced(file)
+            })
             .cloned()
             .collect();
         self.repository.retain_files(|file| {
             let path = file.as_path();
-            !path.starts_with(dir)
-                || (!replaced.contains(file)
-                    && (found.contains(file.path())
-                        || rerouted.contains(file)
-                        || unreached.iter().any(|other| path.starts_with(other))))
+            !replaced.contains(file)
+                && (!path.starts_with(dir)
+                    || found.contains(file.path())
+                    || rerouted.contains(file)
+                    || unreached.iter().any(|other| path.starts_with(other)))
         });
         drop(found);
         drop(files);
@@ -627,7 +640,7 @@ impl RegistryInner {
                 error!("failed to insert file into repository: {}", e);
             }
         }
-        Ok(())
+        Ok(moved)
     }
 
     /// Drops watched directories that no longer exist, with their notify
@@ -867,14 +880,25 @@ impl Registry {
             return;
         }
         trace!("adding file to repository: {:?}", path);
+        Self::refresh_if_symlink(inner, path);
         let Some(file) = File::from_path(path) else {
-            Self::refresh_if_symlink(inner, path);
             warn!("path is not a valid journal file: {:?}", path);
             return;
         };
-        if inner.repository.is_alias(path) {
+        Self::insert_event_file(inner, path, file);
+    }
+
+    /// Registers a journal file an event reported, unless another route
+    /// already registers it or it is registered and unchanged (inserting
+    /// would drop its indexed time range).
+    fn insert_event_file(inner: &mut RegistryInner, path: &Path, file: File) {
+        if inner.repository.is_alias(path)
+            || (inner.repository.file_metadata.contains_key(&file)
+                && !inner.repository.replaced(&file))
+        {
             return;
         }
+        info!("inserting file: {:?}", file.path());
         if let Err(e) = inner.repository.insert(file) {
             error!("failed to insert file: {}", e);
         }
@@ -902,11 +926,20 @@ impl Registry {
         }
     }
 
-    /// A symlink created inside a watched tree may retarget a registered
-    /// route (`ln -sfn` replaces it by a rename).
+    /// A symlink created inside a watched tree, to a directory or to a
+    /// journal file, may retarget a registered route (`ln -sfn` replaces it
+    /// by a rename). A route that moved may have left its old target
+    /// reachable only by a suppressed route, so the watched directories are
+    /// rescanned then.
     fn refresh_if_symlink(inner: &mut RegistryInner, path: &Path) {
-        if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
-            inner.repository.refresh_retargeted();
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+            && inner.repository.refresh_retargeted()
+        {
+            for dir in inner.watched_directories.clone() {
+                if let Err(e) = inner.reconcile_pass(&dir) {
+                    error!("failed to rescan {}: {}", dir, e);
+                }
+            }
         }
     }
 
@@ -934,17 +967,11 @@ impl Registry {
         if !Self::is_watched(inner, new_path) {
             return;
         }
+        Self::refresh_if_symlink(inner, new_path);
         let Some(new_file) = File::from_path(new_path) else {
-            Self::refresh_if_symlink(inner, new_path);
             return;
         };
-        if inner.repository.is_alias(new_path) {
-            return;
-        }
-        info!("inserting new file: {:?}", new_file.path());
-        if let Err(e) = inner.repository.insert(new_file) {
-            error!("failed to insert new file: {}", e);
-        }
+        Self::insert_event_file(inner, new_path, new_file);
     }
 
     /// Find files overlapping with a time range
@@ -956,28 +983,47 @@ impl Registry {
         Ok(inner.repository.find_files_in_range(start, end))
     }
 
-    /// Update time range metadata after indexing a file
+    /// The identity of the file registered under `file`, recorded when it was
+    /// registered. An index built from a file with another identity describes
+    /// a different file (the path was replaced or retargeted since).
+    pub fn file_identity(&self, file: &File) -> Option<FileIdentity> {
+        self.inner.read().repository.identities.get(file).cloned()
+    }
+
+    /// Update time range metadata after indexing a file. `source` is the
+    /// identity of the file the index was built from (`FileIndex::source`);
+    /// a result for a file that is no longer the one registered under this
+    /// path is ignored, so a late index of a replaced file cannot overwrite
+    /// the new file's time range. `None` skips the check.
     pub fn update_time_range(
         &self,
         file: &File,
+        source: Option<&FileIdentity>,
         start_time: Seconds,
         end_time: Seconds,
         indexed_at: Seconds,
         online: bool,
     ) {
         let mut inner = self.inner.write();
+        if FileIdentity::differs(source, inner.repository.identities.get(file)) {
+            trace!(
+                "ignoring time range indexed from a replaced file: {:?}",
+                file.path()
+            );
+            return;
+        }
 
         let time_range = if online {
             TimeRange::Active {
                 start: start_time,
                 end: end_time,
-                indexed_at: indexed_at,
+                indexed_at,
             }
         } else {
             TimeRange::Bounded {
                 start: start_time,
                 end: end_time,
-                indexed_at: indexed_at,
+                indexed_at,
             }
         };
 
@@ -1162,6 +1208,50 @@ mod tests {
             repository.file_metadata.keys().collect::<Vec<_>>(),
             vec![&direct]
         );
+    }
+
+    /// Inserting a registered route again after it was retargeted drops its
+    /// previous resolution, so the old target is not reported as an alias of
+    /// a route that no longer leads there (PR #31 review, decision 16).
+    #[cfg(unix)]
+    #[test]
+    fn reinserted_route_drops_previous_resolution() {
+        let (_dir, a, b, link) = two_targets();
+        let file = File::from_path(&link.join("system.journal")).unwrap();
+        let old = std::fs::canonicalize(a.join("system.journal")).unwrap();
+
+        let mut repository = Repository::new();
+        repository.insert(file.clone()).unwrap();
+        assert!(repository.routes.contains_key(&old));
+        retarget(&link, &b);
+        repository.insert(file).unwrap();
+        assert!(!repository.routes.contains_key(&old));
+    }
+
+    /// A retargeted route is not dropped as a duplicate because of a
+    /// registration that no longer leads to its new target (a deleted
+    /// route), so the new target stays registered (PR #31 review,
+    /// decision 16).
+    #[cfg(unix)]
+    #[test]
+    fn dead_registration_does_not_hide_retargeted_route() {
+        let (dir, a, b, first) = two_targets();
+        let second = dir.path().join("second");
+        std::os::unix::fs::symlink(&b, &second).unwrap();
+        let first_file = File::from_path(&first.join("system.journal")).unwrap();
+
+        let mut repository = Repository::new();
+        repository.insert(first_file.clone()).unwrap();
+        repository
+            .insert(File::from_path(&second.join("system.journal")).unwrap())
+            .unwrap();
+        std::fs::remove_file(&second).unwrap();
+        retarget(&first, &b);
+        assert!(repository.refresh_retargeted());
+
+        assert!(repository.file_metadata.contains_key(&first_file));
+        assert!(repository.is_alias(&b.join("system.journal")));
+        assert!(!repository.is_alias(&a.join("system.journal")));
     }
 
     /// A file replaced at the resolved path of a registered route drops that

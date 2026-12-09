@@ -11,10 +11,13 @@ decision 12A).
 
 ### Purpose
 
-Keep every watched directory of the Rust journal registry reporting new
-journal files, even when notify removes a kernel watch that two watched
-paths share, or cannot arm a recursive watch because one subdirectory is
-unreadable.
+Keep the Rust journal registry's view of every watched tree current when
+notify does not report a change the registry can act on: notify removes a
+kernel watch that two watched paths share, cannot arm a recursive watch
+because one subdirectory is unreadable, reports a rename with only one of
+its paths (a journal file moved out of or into the tree), or does not follow
+a symlink to a directory created after the watch was armed, or a directory
+symlink is removed (its files are not reported).
 
 ### User Request
 
@@ -41,6 +44,14 @@ Facts:
   failed watch is logged and counted, the others keep working, and the
   watcher restarts to retry (`netdata/netdata @ 97c551f829`
   `src/collectors/systemd-journal.plugin/systemd-journal-watcher.c:112-135,586-591`).
+- Found in the PR #31 review (2026-12-08): a journal file moved into a
+  watched tree from outside arrives as a rename with only its new path
+  (`RenameMode::To`), which `process_event` ignores like the move-out case
+  (`rust/src/crates/journal-registry/src/registry/mod.rs`), so it is not
+  registered until a rescan. Removing a directory symlink inside a watched
+  tree reports only the symlink, whose name is not a journal file
+  (`remove_event_path` returns early), so the files registered through it
+  stay registered until a rescan.
 - Found in the PR #31 maintainer review (2026-12-07): a symlink to a
   directory created inside a watched tree after its watch was armed is not
   followed. notify adds watches on create or move only for events flagged
@@ -84,7 +95,14 @@ Unknowns:
   event itself, or by a scheduled rescan with a stated period. A test shows
   it on an idle registry.
 - A symlink to a directory created later inside a watched tree has its
-  existing and new journal files registered, shown by a test.
+  existing and new journal files registered within a defined bound and
+  without an externally triggered rescan, shown by a test.
+- A journal file moved into a watched tree from outside (a rename reported
+  with only its new path) is registered within a defined bound and without
+  an externally triggered rescan, shown by a test.
+- Removing a directory symlink inside a watched tree unregisters the files
+  registered through it within a defined bound, and a remaining route to
+  each takes over, shown by a test.
 - The product spec no longer needs the limit notes.
 
 ## Analysis
@@ -182,8 +200,11 @@ Open decisions:
   2. Keep the recursive watch but skip unreadable subdirectories, if notify
      allows it. Cost: small if notify exposes it; otherwise not possible.
   Recommendation (to confirm at activation): check 2 first, else 1.
-- Fix choice for move-out renames: treat a rename reported with only its
-  old path as a removal, or rely on the periodic rescan above.
+- Fix choice for one-sided renames: treat a rename reported with only its
+  old path as a removal and one with only its new path as a creation, or
+  rely on the periodic rescan above.
+- Fix choice for removed directory symlinks: unregister the files recorded
+  under the removed path and rescan, or rely on the periodic rescan above.
 - Fix choice for symlinks created later: on a symlink creation inside a
   watched tree, scan its target and arm a watch for it, or rely on the
   periodic rescan above (which finds existing files but arms no watch).
@@ -194,8 +215,10 @@ Open decisions:
    shared-inode watch loss in this pending SOW instead of fixing it in PR
    #31, and state the limit in the product spec. The unreadable-subdirectory
    and move-out rename limits were added under the same decision on
-   2026-12-06, and the later-symlink limit from the maintainer review on
-   2026-12-07.
+   2026-12-06, the later-symlink limit from the maintainer review on
+   2026-12-07, and the move-in and directory-symlink removal limits from the
+   PR #31 review on 2026-12-08, all as cases where notify does not report a
+   change the registry can act on.
 
 ## Plan
 
@@ -245,6 +268,13 @@ Failure handling:
 
 - Added the later-symlink limit from the PR #31 maintainer review, with its
   acceptance criterion and fix options.
+
+### 2026-12-08
+
+- Widened the Purpose to every case where notify reports no change the
+  registry can act on, added the move-in and directory-symlink removal
+  limits found in the PR #31 review, and gave the later-symlink criterion a
+  defined bound.
 
 ## Validation
 

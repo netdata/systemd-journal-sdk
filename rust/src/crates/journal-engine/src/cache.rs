@@ -18,7 +18,10 @@ use serde::{Deserialize, Serialize};
 /// v5: Source-timestamp postings are limited to the captured ENTRY population
 ///     and count each entry once; older indexes may count repeated or bogus
 ///     postings.
-const CACHE_VERSION: u32 = 5;
+/// v6: `FileIndex` records the identity of the file it was built from, and a
+///     cached index is used only while the registry's file under that path
+///     has the same identity; v5 entries have no identity to compare.
+const CACHE_VERSION: u32 = 6;
 
 /// Cache key for file indexes that includes the file, facets, source timestamp
 /// field, and cache version. Different facet configurations or timestamp fields

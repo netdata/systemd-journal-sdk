@@ -308,8 +308,15 @@ fn watch_handoff_keeps_indexed_time_ranges() {
         .find_files_in_range(Seconds(0), Seconds(u32::MAX))
         .unwrap()
         .remove(0);
-    f.registry
-        .update_time_range(&info.file, Seconds(100), Seconds(200), Seconds(300), false);
+    let source = f.registry.file_identity(&info.file);
+    f.registry.update_time_range(
+        &info.file,
+        source.as_ref(),
+        Seconds(100),
+        Seconds(200),
+        Seconds(300),
+        false,
+    );
 
     // The wider watch takes over and rescans the file's directory.
     f.registry.watch_directory(&f.root()).unwrap();

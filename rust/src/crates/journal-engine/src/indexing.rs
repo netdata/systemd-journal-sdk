@@ -11,7 +11,7 @@ use crate::{
     query_time_range::QueryTimeRange,
 };
 use journal_index::{FieldName, FileIndex, FileIndexer, IndexingLimits, Seconds};
-use journal_registry::{File, Registry};
+use journal_registry::{File, FileIdentity, Registry};
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use tokio_util::sync::CancellationToken;
@@ -236,6 +236,7 @@ mod tests {
             )],
             1,
             Seconds::new(60),
+            |_| None,
         );
 
         assert_eq!(partition.responses.len(), 0);
@@ -284,7 +285,9 @@ pub async fn batch_compute_file_indexes(
         mut responses,
         keys_to_compute,
         stats,
-    } = partition_cache_results(cache_lookup_results, keys.len(), bucket_duration);
+    } = partition_cache_results(cache_lookup_results, keys.len(), bucket_duration, |file| {
+        registry.file_identity(file)
+    });
 
     if cancellation.is_cancelled() {
         return Err(EngineError::Cancelled);
@@ -349,6 +352,7 @@ fn partition_cache_results(
     cache_lookup_results: Vec<(FileIndexKey, Result<Option<FileIndex>>)>,
     key_count: usize,
     bucket_duration: Seconds,
+    registered_identity: impl Fn(&File) -> Option<FileIdentity>,
 ) -> CachePartition {
     let mut partition = CachePartition {
         responses: Vec::with_capacity(key_count),
@@ -357,7 +361,13 @@ fn partition_cache_results(
     };
 
     for (key, cache_lookup_result) in cache_lookup_results {
-        partition_cache_result(key, cache_lookup_result, bucket_duration, &mut partition);
+        partition_cache_result(
+            key,
+            cache_lookup_result,
+            bucket_duration,
+            &registered_identity,
+            &mut partition,
+        );
     }
 
     partition
@@ -367,10 +377,17 @@ fn partition_cache_result(
     key: FileIndexKey,
     cache_lookup_result: Result<Option<FileIndex>>,
     bucket_duration: Seconds,
+    registered_identity: &impl Fn(&File) -> Option<FileIdentity>,
     partition: &mut CachePartition,
 ) {
     match cache_lookup_result {
-        Ok(Some(file_index)) => partition_cached_index(key, file_index, bucket_duration, partition),
+        Ok(Some(file_index)) => {
+            // The cache is keyed by path; an index of a file that has since
+            // been replaced or retargeted describes another file's entries.
+            let current = registered_identity(&key.file);
+            let same_file = !FileIdentity::differs(file_index.source(), current.as_ref());
+            partition_cached_index(key, file_index, bucket_duration, same_file, partition)
+        }
         Ok(None) => {
             partition.stats.cache_misses += 1;
             partition.keys_to_compute.push(key);
@@ -387,9 +404,10 @@ fn partition_cached_index(
     key: FileIndexKey,
     file_index: FileIndex,
     bucket_duration: Seconds,
+    same_file: bool,
     partition: &mut CachePartition,
 ) {
-    let fresh = file_index.is_fresh();
+    let fresh = same_file && file_index.is_fresh();
     let bucket_ok = compatible_bucket_duration(&file_index, bucket_duration);
 
     if fresh && bucket_ok {
@@ -565,6 +583,7 @@ fn store_computed_indexes(
 fn update_registry_time_range(registry: &Registry, key: &FileIndexKey, index: &FileIndex) {
     registry.update_time_range(
         &key.file,
+        index.source(),
         index.start_time(),
         index.end_time(),
         index.indexed_at(),
