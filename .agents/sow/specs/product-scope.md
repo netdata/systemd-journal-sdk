@@ -117,9 +117,10 @@ does not claim that a particular version has been published.
   Registry File::as_path supplies the original filesystem path. File::path
   retains ordinary UTF8 text; newly supported non-UTF8 paths return a reserved
   NUL-prefixed hexadecimal Unix key, which must not be used for filesystem I/O.
-  Metadata deserialization reconstructs those native paths. CACHE_VERSION stays
-  at 4: ordinary serialization and Hash inputs are unchanged, and new raw-path
-  keys cannot alias ordinary paths. Per-file metadata adds one optional pointer;
+  Metadata deserialization reconstructs those native paths. That change kept
+  CACHE_VERSION (then 4; generation 6 now, see the file-index cache rules
+  below): ordinary serialization and Hash inputs are unchanged, and new
+  raw-path keys cannot alias ordinary paths. Per-file metadata adds one optional pointer;
   no per-row storage or index interpretation changes.
 - Rust registry watches (SOW-0174, SOW-0184): directories are keyed by their
   lexical absolute path and may overlap. The scan and notify follow symlinked
@@ -142,8 +143,9 @@ does not claim that a particular version has been published.
   leads to the same file; otherwise the registration is replaced and the
   file is indexed again. A registered route through a symlink that now leads
   to another file (a retargeted symlink) is registered again with a fresh
-  time range, or dropped when the registration reaching its new target still
-  leads there. This is checked on each scan (skipping routes the scan just
+  time range, dropped when the registration reaching its new target still
+  leads there, or unregistered when it no longer resolves (a dangling
+  symlink). This is checked on each scan (skipping routes the scan just
   resolved) and when a symlink to a directory or a journal file is created
   inside a watched tree, not per event, so alias checks need no walk over
   registered routes and the work per scan grows with the number of journal

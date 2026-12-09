@@ -133,8 +133,10 @@ impl Repository {
             .iter()
             .filter(|(recorded, file)| recorded.as_path() != file.as_path())
             .filter(|(recorded, file)| confirmed.get(*recorded) != Some(*file))
+            // A route that no longer resolves (a dangling symlink) moved too:
+            // keeping it would keep the old target's identity and cached index.
             .filter(|(recorded, file)| {
-                std::fs::canonicalize(file.as_path()).is_ok_and(|now| now != **recorded)
+                std::fs::canonicalize(file.as_path()).map_or(true, |now| now != **recorded)
             })
             .map(|(_, file)| file.clone())
             .collect();
@@ -146,12 +148,14 @@ impl Repository {
         }
         let any_moved = !moved.is_empty();
         for file in moved {
+            let Ok(now) = std::fs::canonicalize(file.as_path()) else {
+                info!("registered route no longer resolves: {:?}", file.path());
+                continue;
+            };
             // The registration recorded for the new target counts only while
             // it still leads there; a deleted route must not hide this one.
-            let reached = std::fs::canonicalize(file.as_path()).is_ok_and(|now| {
-                self.routes.get(&now).is_some_and(|other| {
-                    std::fs::canonicalize(other.as_path()).is_ok_and(|there| there == now)
-                })
+            let reached = self.routes.get(&now).is_some_and(|other| {
+                std::fs::canonicalize(other.as_path()).is_ok_and(|there| there == now)
             });
             if reached {
                 continue;
@@ -892,6 +896,11 @@ impl Registry {
     /// already registers it or it is registered and unchanged (inserting
     /// would drop its indexed time range).
     fn insert_event_file(inner: &mut RegistryInner, path: &Path, file: File) {
+        // A path that leads to no file (a dangling symlink, or a file already
+        // gone) is skipped, as the scan skips it.
+        if std::fs::metadata(path).is_err() {
+            return;
+        }
         if inner.repository.is_alias(path)
             || (inner.repository.file_metadata.contains_key(&file)
                 && !inner.repository.replaced(&file))

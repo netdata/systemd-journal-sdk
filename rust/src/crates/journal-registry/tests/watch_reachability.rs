@@ -891,3 +891,38 @@ fn overlapping_scan_drops_time_range_of_replaced_file() {
         time_ranges(&registry)
     );
 }
+
+/// A journal-file symlink retargeted to a path that does not exist is
+/// unregistered, so neither its old identity nor the old target's cached
+/// index outlives the retarget (PR #31 review).
+#[cfg(unix)]
+#[test]
+fn journal_file_symlink_retargeted_to_dangling_path_is_unregistered() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("one.journal"), b"").unwrap();
+    let alias = root.join("system.journal");
+    symlink(data.join("one.journal"), &alias).unwrap();
+    let (monitor, mut events) = Monitor::new().unwrap();
+    let registry = Registry::new(monitor);
+    registry.watch_directory(root.to_str().unwrap()).unwrap();
+    assert_eq!(registered_paths(&registry), vec![alias.clone()]);
+
+    let staging = root.join("next.link");
+    symlink(data.join("missing.journal"), &staging).unwrap();
+    std::fs::rename(&staging, &alias).unwrap();
+    assert!(
+        wait_until(&registry, &mut events, |paths| paths.is_empty()),
+        "{:?}",
+        registered_paths(&registry)
+    );
+    assert_eq!(
+        registry.file_identity(&File::from_path(&alias).unwrap()),
+        None
+    );
+}

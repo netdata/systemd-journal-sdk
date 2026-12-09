@@ -52,7 +52,8 @@ device, inode and creation time) and ignores a result for a file that has
 since been replaced or retargeted under the same path, so a late index cannot
 give the new file the old file's time range. `Registry::file_identity`
 returns the registered identity, for example to check that a cached index
-still describes the file at its path.
+still describes the file at its path. Passing `None` as `source` skips this check, so
+pass `FileIndex::source()` whenever it is available.
 
 ## How it works
 

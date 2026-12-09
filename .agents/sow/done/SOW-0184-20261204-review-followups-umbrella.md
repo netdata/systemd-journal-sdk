@@ -488,6 +488,18 @@ Failure handling:
     sits at the resolved path). SOW-0186: the move-out criterion
     needs a defined bound without an external rescan, and the rescan option
     no longer claims to cover files that come and go between two scans.
+- Seventh bot round, on 314a052 (4 threads, 2026-12-09):
+  - A journal-file symlink retargeted to a path that does not exist kept
+    its registration and the old target's identity, so the old target's
+    cached index was still served. A refresh now unregisters a symlinked
+    route that no longer resolves, and an event insert skips a path that
+    leads to no file, as the scan does. The suggested alternative, clearing
+    the recorded identity, would not help: an unknown identity matches.
+  - The spec's raw-path note no longer reads as "CACHE_VERSION stays at 4";
+    the README says that passing no identity skips the check.
+  - Not changed: treating a rename reported with only its old path as a
+    removal does unregister the file, because `registered_route` returns the
+    registration when the path is gone, so SOW-0186's option stands.
 - Master merge (2026-12-09): PR #32 used SOW-0185 for observed-time
   paging, so the pending registry SOW this SOW created is now SOW-0186
   (review replies and messages written earlier say SOW-0185).
@@ -676,7 +688,12 @@ Real-use evidence:
   reached files) and `reinserted_route_drops_previous_resolution` (insert
   drops the previous route). `retargeted_journal_file_symlink_drops_old_time_range`
   also passes with the symlink refresh disabled, because the identity check
-  catches the same case; it guards the end-to-end behavior. The scan
+  catches the same case; it guards the end-to-end behavior. Seventh round:
+  registry suite (65 tests) passes 3 times in a row; `cargo test
+  --workspace` 815 passed, 0 failed after the master merge, and `go test
+  ./journal/...` passes; `journal_file_symlink_retargeted_to_dangling_path_is_unregistered`
+  fails with either change disabled; clippy has no finding on a changed
+  line; duplication, lizard and audit clean. The scan
   benchmark (same method, best of 3, same session) shows no regression
   against the previous round's ratio: 10,000 files 146 ms vs base 74 ms
   without a symlink, 172 ms vs 93 ms with one (the host ran faster than on
