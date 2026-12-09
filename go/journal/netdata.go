@@ -23,6 +23,7 @@ const (
 	defaultNetdataTimeWindowSeconds           = int64(3600)
 	defaultNetdataItemsSampling               = uint64(1_000_000)
 	netdataDataOnlyCheckEveryRows             = uint64(128)
+	minMicrosecondTimestamp                   = 1_000_000_000_000
 	netdataRelativeTimeMaxSeconds             = int64(3 * 365 * 86_400)
 	netdataMissingAfterRelativeSeconds        = int64(600)
 	netdataDefaultHistogramBuckets            = 150
@@ -265,6 +266,27 @@ type NetdataJournalFunction struct {
 	Profile NetdataFunctionProfile
 }
 
+// NetdataJournalQuery runs Logs queries with the selected paging semantics.
+// Config and Profile remain independently configurable through the embedded function.
+type NetdataJournalQuery struct {
+	NetdataJournalFunction
+	observedTimePaging bool
+}
+
+// WithObservedTimePaging selects the original event time for incident windows
+// and uses journal realtime for exclusive page anchors. Use it with one Log
+// chain whose journal timestamps are unique across all selected files.
+func (f NetdataJournalFunction) WithObservedTimePaging() NetdataJournalQuery {
+	return NetdataJournalQuery{NetdataJournalFunction: f, observedTimePaging: true}
+}
+
+func (f NetdataJournalQuery) paginationColumn() string {
+	if f.observedTimePaging {
+		return "journal_timestamp"
+	}
+	return "timestamp"
+}
+
 func NewNetdataJournalFunction(config NetdataFunctionConfig, profile NetdataFunctionProfile) NetdataJournalFunction {
 	if config.FunctionName == "" {
 		config.FunctionName = defaultNetdataFunctionName
@@ -345,10 +367,26 @@ func DefaultNetdataFunctionRunOptions() NetdataFunctionRunOptions {
 }
 
 func (f NetdataJournalFunction) RunDirectoryRequestBytes(directory string, request []byte) (map[string]any, error) {
-	return f.RunDirectoryRequestBytesWithOptions(directory, request, DefaultNetdataFunctionRunOptions())
+	return NetdataJournalQuery{NetdataJournalFunction: f}.RunDirectoryRequestBytes(directory, request)
 }
 
 func (f NetdataJournalFunction) RunDirectoryRequestBytesWithOptions(directory string, request []byte, options NetdataFunctionRunOptions) (map[string]any, error) {
+	return NetdataJournalQuery{NetdataJournalFunction: f}.RunDirectoryRequestBytesWithOptions(directory, request, options)
+}
+
+func (f NetdataJournalFunction) RunDirectoryRequestJSON(directory string, request map[string]any) (map[string]any, error) {
+	return NetdataJournalQuery{NetdataJournalFunction: f}.RunDirectoryRequestJSON(directory, request)
+}
+
+func (f NetdataJournalFunction) RunDirectoryRequestJSONWithOptions(directory string, request map[string]any, options NetdataFunctionRunOptions) (map[string]any, error) {
+	return NetdataJournalQuery{NetdataJournalFunction: f}.RunDirectoryRequestJSONWithOptions(directory, request, options)
+}
+
+func (f NetdataJournalQuery) RunDirectoryRequestBytes(directory string, request []byte) (map[string]any, error) {
+	return f.RunDirectoryRequestBytesWithOptions(directory, request, DefaultNetdataFunctionRunOptions())
+}
+
+func (f NetdataJournalQuery) RunDirectoryRequestBytesWithOptions(directory string, request []byte, options NetdataFunctionRunOptions) (map[string]any, error) {
 	var value any
 	if err := json.Unmarshal(request, &value); err != nil {
 		return nil, fmt.Errorf("%w: invalid Netdata function JSON: %v", errInvalidJournal, err)
@@ -360,15 +398,15 @@ func (f NetdataJournalFunction) RunDirectoryRequestBytesWithOptions(directory st
 	return f.RunDirectoryRequestJSONWithOptions(directory, object, options)
 }
 
-func (f NetdataJournalFunction) RunDirectoryRequestJSON(directory string, request map[string]any) (map[string]any, error) {
+func (f NetdataJournalQuery) RunDirectoryRequestJSON(directory string, request map[string]any) (map[string]any, error) {
 	return f.RunDirectoryRequestJSONWithOptions(directory, request, DefaultNetdataFunctionRunOptions())
 }
 
-func (f NetdataJournalFunction) RunDirectoryRequestJSONWithOptions(directory string, request map[string]any, options NetdataFunctionRunOptions) (map[string]any, error) {
+func (f NetdataJournalQuery) RunDirectoryRequestJSONWithOptions(directory string, request map[string]any, options NetdataFunctionRunOptions) (map[string]any, error) {
 	if options.ProgressInterval == 0 {
 		options.ProgressInterval = defaultExplorerProgressInterval()
 	}
-	parsed, err := parseNetdataRequest(request, f.Config)
+	parsed, err := parseNetdataRequestMode(request, f.Config, f.observedTimePaging)
 	if err != nil {
 		return nil, err
 	}
@@ -415,6 +453,7 @@ func netdataDeadline(options NetdataFunctionRunOptions) *time.Time {
 }
 
 type netdataRequest struct {
+	observedTimePaging  bool
 	Info                bool
 	Echo                map[string]any
 	AfterRealtimeUsec   *uint64
@@ -438,18 +477,20 @@ type netdataRequest struct {
 }
 
 func parseNetdataRequest(object map[string]any, config NetdataFunctionConfig) (netdataRequest, error) {
+	return parseNetdataRequestMode(object, config, false)
+}
+
+func parseNetdataRequestMode(object map[string]any, config NetdataFunctionConfig, observedTimePaging bool) (netdataRequest, error) {
 	nowSeconds := unixNowSeconds()
 	info := getJSONBool(object, "info", false)
-	after, hasAfter := getJSONInt64(object, "after")
-	before, hasBefore := getJSONInt64(object, "before")
-	afterUsec, beforeUsec := normalizeNetdataTimeWindow(nowSeconds, optionalI64(after, hasAfter), optionalI64(before, hasBefore))
+	afterUsec, beforeUsec := netdataRequestTimeWindow(object, nowSeconds, observedTimePaging)
 	direction := requestDirection(object)
 	ifModifiedSince := getJSONUint64(object, "if_modified_since", 0)
 	dataOnly := getJSONBool(object, "data_only", false)
 	delta := dataOnly && getJSONBool(object, "delta", false)
 	tail := dataOnly && ifModifiedSince != 0 && getJSONBool(object, "tail", false)
 	sampling := getJSONUint64(object, "sampling", defaultNetdataItemsSampling)
-	anchor, direction := requestAnchorAndDirection(object, tail, direction, afterUsec, beforeUsec)
+	anchor, direction := requestAnchorAndDirection(object, tail, direction, afterUsec, beforeUsec, observedTimePaging)
 	requestedLimit := requestLimit(object)
 	limit := requestedLimit
 	if limit < 2 {
@@ -492,7 +533,12 @@ func parseNetdataRequest(object map[string]any, config NetdataFunctionConfig) (n
 		Query:               requestedQuery,
 	})
 
+	if observedTimePaging {
+		echo["after_usec"], echo["before_usec"] = *afterUsec, *beforeUsec
+	}
+
 	return netdataRequest{
+		observedTimePaging:  observedTimePaging,
 		Info:                info,
 		Echo:                echo,
 		AfterRealtimeUsec:   afterUsec,
@@ -576,6 +622,29 @@ func (r netdataRequest) toExplorerQuery(matchedFiles uint64, header *journalHead
 	query.StopWhenRowsFull = r.DataOnly && !tailAnchor
 	query.StopWhenRowsFullEvery = netdataDataOnlyCheckEveryRows
 	query.Sampling = r.explorerSampling(analysisEnabled, matchedFiles, header, query.AfterRealtimeUsec, query.BeforeRealtimeUsec)
+	if r.observedTimePaging {
+		// Commit time is at least the effective source time. An arbitrarily
+		// delayed commit can still fall within the requested source window.
+		query.AfterRealtimeUsec = r.AfterRealtimeUsec
+		query.BeforeRealtimeUsec = nil
+		query.RealtimeSlackUsec = 0
+		query.Sampling = nil
+		query.Anchor = DefaultExplorerAnchor()
+		if r.Anchor.Kind == ExplorerAnchorRealtime {
+			if !r.DataOnly {
+				// Full analysis scans the incident; the anchor only limits
+				// returned rows. Explorer's backward row anchor is inclusive.
+				query.Anchor = r.Anchor
+				if r.Direction == DirectionBackward {
+					query.Anchor.RealtimeUsec = saturatingSub(r.Anchor.RealtimeUsec, 1)
+				}
+			} else if r.Tail || r.Direction == DirectionForward {
+				query.AfterRealtimeUsec = tailAfterRealtimeBound(r.AfterRealtimeUsec, r.Anchor)
+			} else {
+				query.BeforeRealtimeUsec = beforeRealtimeBoundExcludingAnchor(nil, r.Anchor)
+			}
+		}
+	}
 	query.DebugCollectColumnFieldsByRowTraversal = false
 	return query
 }
@@ -1021,6 +1090,9 @@ func (f NetdataJournalFunction) addExplorerColumnFields(path string, request net
 
 func configureNetdataExplorerControl(request netdataRequest, order netdataJournalFileOrderInfo, deadline *time.Time, options NetdataFunctionRunOptions, progress netdataProgressContext, pageWindow *netdataPageWindow, samplingState *explorerSamplingState, combined *netdataCombinedResult) *ExplorerControl {
 	control := NewExplorerControl()
+	if request.observedTimePaging {
+		control.observedWindow = &explorerObservedWindow{request.AfterRealtimeUsec, request.BeforeRealtimeUsec}
+	}
 	control.SetDeadline(deadline)
 	control.SetCancellationCallback(options.CancellationCallback)
 	control.SetProgressInterval(options.ProgressInterval)
@@ -1034,7 +1106,8 @@ func configureNetdataExplorerControl(request netdataRequest, order netdataJourna
 	realtimeDelta := order.JournalVsRealtimeDeltaUsec
 	control.SetMatchedRowCallback(func(realtimeUsec, rowsMatched uint64) bool {
 		pageWindow.observe(realtimeUsec)
-		return request.DataOnly && request.Delta &&
+		// Exact delta aggregates include matches beyond the retained rows.
+		return !request.observedTimePaging && request.DataOnly && request.Delta &&
 			rowsMatched%netdataDataOnlyCheckEveryRows == 0 &&
 			pageWindow.canStopDeltaFile(realtimeUsec, realtimeDelta)
 	})
@@ -1286,7 +1359,7 @@ func shouldCollectUnfilteredFacetVocabulary(request netdataRequest, combined net
 	return !request.DataOnly && !combined.Partial && len(request.Filters) != 0
 }
 
-func (f NetdataJournalFunction) queryResponse(request netdataRequest, annotationPaths []string, combined netdataCombinedResult) map[string]any {
+func (f NetdataJournalQuery) queryResponse(request netdataRequest, annotationPaths []string, combined netdataCombinedResult) map[string]any {
 	if combined.Cancelled {
 		return netdataFunctionError(499, "Request cancelled.")
 	}
@@ -1310,7 +1383,7 @@ func (f NetdataJournalFunction) queryResponse(request netdataRequest, annotation
 		"pagination": map[string]any{
 			"enabled": true,
 			"key":     "anchor",
-			"column":  "timestamp",
+			"column":  f.paginationColumn(),
 			"units":   "timestamp_usec",
 		},
 		"columns": artifacts.Columns.Map,
@@ -1389,7 +1462,7 @@ type netdataQueryResponseArtifacts struct {
 	Items                     map[string]any
 }
 
-func (f NetdataJournalFunction) queryResponseArtifacts(request netdataRequest, annotationPaths []string, combined netdataCombinedResult) netdataQueryResponseArtifacts {
+func (f NetdataJournalQuery) queryResponseArtifacts(request netdataRequest, annotationPaths []string, combined netdataCombinedResult) netdataQueryResponseArtifacts {
 	reportableFacetFields := combined.reportableFacetFields(request.Facets)
 	columns := f.buildColumns(request, reportableFacetFields, combined)
 	bootIDs := responseBootIDs(columns.Order, combined.Rows, combined.Facets, combined.Histogram)
@@ -1415,8 +1488,11 @@ func (f NetdataJournalFunction) queryResponseArtifacts(request netdataRequest, a
 	}
 }
 
-func (f NetdataJournalFunction) buildColumns(request netdataRequest, reportableFacetFields []string, combined netdataCombinedResult) netdataColumns {
+func (f NetdataJournalQuery) buildColumns(request netdataRequest, reportableFacetFields []string, combined netdataCombinedResult) netdataColumns {
 	order := []string{"timestamp", "rowOptions"}
+	if f.observedTimePaging {
+		order = append(order, f.paginationColumn())
+	}
 	pushUniqueMany(&order, f.Config.DefaultViewKeys)
 	pushUniqueMany(&order, reportableFacetFields)
 	if request.Histogram != "" {
@@ -1453,12 +1529,19 @@ func (f NetdataJournalFunction) buildColumns(request netdataRequest, reportableF
 	}
 	columnMap := make(map[string]any, len(order))
 	for index, key := range order {
-		columnMap[key] = columnMetadata(key, index)
+		metadata := columnMetadata(key, index)
+		if f.observedTimePaging && (key == "timestamp" || key == f.paginationColumn()) {
+			metadata["unique_key"] = key == f.paginationColumn()
+			if key == f.paginationColumn() {
+				metadata["type"] = "integer"
+			}
+		}
+		columnMap[key] = metadata
 	}
 	return netdataColumns{Order: order, Map: columnMap}
 }
 
-func (f NetdataJournalFunction) buildDataRows(context *DisplayContext, columnOrder []string, rows []netdataLocatedRow, direction Direction) []any {
+func (f NetdataJournalQuery) buildDataRows(context *DisplayContext, columnOrder []string, rows []netdataLocatedRow, direction Direction) []any {
 	rowOrder := rows
 	if direction == DirectionForward {
 		rowOrder = make([]netdataLocatedRow, len(rows))
@@ -1475,10 +1558,16 @@ func (f NetdataJournalFunction) buildDataRows(context *DisplayContext, columnOrd
 			switch column {
 			case "timestamp":
 				value = located.Row.RealtimeUsec
+				if f.observedTimePaging {
+					source, _ := firstFieldValue(fields, "_SOURCE_REALTIME_TIMESTAMP")
+					value = effectiveRealtimeFromScan(parseSourceRealtime(source), located.Row.RealtimeUsec)
+				}
 			case "rowOptions":
 				value = f.Profile.RowOptions(fields)
 			default:
-				if fieldValue, ok := firstFieldValue(fields, column); ok {
+				if f.observedTimePaging && column == f.paginationColumn() {
+					value = located.Row.RealtimeUsec
+				} else if fieldValue, ok := firstFieldValue(fields, column); ok {
 					value = f.Profile.FieldDisplayValue(context, DisplayScopeData, column, fieldValue)
 				} else {
 					value = nil
@@ -1913,7 +2002,7 @@ func histogramDimensionValue(values map[string]uint64, actualSet map[string]stru
 	return []any{nil, 0, 0}
 }
 
-func (f NetdataJournalFunction) infoResponse(echo map[string]any, paths []string, options NetdataFunctionRunOptions) map[string]any {
+func (f NetdataJournalQuery) infoResponse(echo map[string]any, paths []string, options NetdataFunctionRunOptions) map[string]any {
 	return map[string]any{
 		"_request": echo,
 		"versions": map[string]any{
@@ -1928,7 +2017,7 @@ func (f NetdataJournalFunction) infoResponse(echo map[string]any, paths []string
 		"pagination": map[string]any{
 			"enabled": true,
 			"key":     "anchor",
-			"column":  "timestamp",
+			"column":  f.paginationColumn(),
 			"units":   "timestamp_usec",
 		},
 		"status": 200,
@@ -2305,7 +2394,7 @@ func journalFileOrderMayOverlapRequest(info netdataJournalFileOrderInfo, request
 	if request.AfterRealtimeUsec != nil && last < *request.AfterRealtimeUsec {
 		return false
 	}
-	if request.BeforeRealtimeUsec != nil && first > *request.BeforeRealtimeUsec {
+	if !request.observedTimePaging && request.BeforeRealtimeUsec != nil && first > *request.BeforeRealtimeUsec {
 		return false
 	}
 	return true
@@ -3150,17 +3239,18 @@ func requestDirection(object map[string]any) Direction {
 	}
 }
 
-func requestAnchorAndDirection(object map[string]any, tail bool, direction Direction, after, before *uint64) (ExplorerAnchor, Direction) {
+func requestAnchorAndDirection(object map[string]any, tail bool, direction Direction, after, before *uint64, observedTimePaging bool) (ExplorerAnchor, Direction) {
 	anchor := DefaultExplorerAnchor()
-	if value, ok := getJSONUint64OK(object, "anchor"); ok {
-		if value != 0 {
-			anchor = RealtimeExplorerAnchor(normalizeTimestampToUsec(value))
+	if value, ok := getJSONUint64OK(object, "anchor"); ok && value != 0 {
+		if !observedTimePaging {
+			value = normalizeTimestampToUsec(value)
 		}
+		anchor = RealtimeExplorerAnchor(value)
 	}
 	if tail && anchor.Kind == ExplorerAnchorRealtime {
 		return anchor, DirectionBackward
 	}
-	if anchorOutsideWindow(anchor, after, before) {
+	if !observedTimePaging && anchorOutsideWindow(anchor, after, before) {
 		return DefaultExplorerAnchor(), DirectionBackward
 	}
 	return anchor, direction
@@ -3320,6 +3410,33 @@ func optionalI64(value int64, ok bool) *int64 {
 	return &value
 }
 
+func netdataRequestTimeWindow(object map[string]any, nowSeconds int64, observedTimePaging bool) (*uint64, *uint64) {
+	after, hasAfter := getJSONInt64(object, "after")
+	before, hasBefore := getJSONInt64(object, "before")
+	if observedTimePaging {
+		switch {
+		case after > netdataRelativeTimeMaxSeconds && before > netdataRelativeTimeMaxSeconds:
+			lower := normalizeTimestampToUsec(uint64(after))
+			upper := normalizeTimestampToUsecWithRounding(uint64(before), true)
+			if lower > upper {
+				lower = normalizeTimestampToUsec(uint64(before))
+				upper = normalizeTimestampToUsecWithRounding(uint64(after), true)
+			}
+			return &lower, &upper
+		case after >= minMicrosecondTimestamp && before == 0:
+			lower := uint64(after)
+			upper := normalizeTimestampToUsecWithRounding(uint64(nowSeconds), true)
+			return &lower, &upper
+		case after == 0 && before >= minMicrosecondTimestamp:
+			upper := uint64(before)
+			// Both ends are inclusive, so a 600-second window spans 599,999,999 microseconds.
+			lower := upper - uint64(netdataMissingAfterRelativeSeconds)*1_000_000 + 1
+			return &lower, &upper
+		}
+	}
+	return normalizeNetdataTimeWindow(nowSeconds, optionalI64(after, hasAfter), optionalI64(before, hasBefore))
+}
+
 func normalizeNetdataTimeWindow(nowSeconds int64, afterInput, beforeInput *int64) (*uint64, *uint64) {
 	after := int64(0)
 	before := int64(0)
@@ -3473,7 +3590,7 @@ func normalizeTimestampToUsec(value uint64) uint64 {
 }
 
 func normalizeTimestampToUsecWithRounding(value uint64, endOfSecond bool) uint64 {
-	if value >= 1_000_000_000_000 {
+	if value >= minMicrosecondTimestamp {
 		return value
 	}
 	if endOfSecond {

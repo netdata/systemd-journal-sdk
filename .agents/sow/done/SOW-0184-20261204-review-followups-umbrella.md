@@ -260,7 +260,7 @@ each verified against the code; systemd v262 and the Netdata plugin at
     `systemd-journal-files.c:645,660`); a directory first reached by a deeper
     route keeps first-visit-wins, as in Netdata.
 12. A notify-initiated removal that disarms another watch sharing the inode:
-    **A, track in pending SOW-0185** and state the limit in the spec. Neither
+    **A, track in pending SOW-0186** and state the limit in the spec. Neither
     systemd (ignores the second path, `sd-journal.c:2095-2099`) nor the
     Netdata plugin (5-minute full rescan, `systemd-internals.h:18`) solves it
     in the watcher itself.
@@ -435,7 +435,7 @@ Failure handling:
   subdirectories and nested uninspectable watched directories.
 - Docs, spec and SOW-0123 state the clock rule the code implements (8A);
   done-SOW regression notes record the reopen/complete lifecycle; SOW-0178
-  records that X6 reversed its 2026-11-25 `jf` decision; SOW-0185 tracks the
+  records that X6 reversed its 2026-11-25 `jf` decision; SOW-0186 tracks the
   notify limits (12A, plus the unreadable-subdirectory limit found while
   testing).
 - CI on c52c33b failed `journal_file_reached_by_two_routes_is_registered_once`
@@ -464,12 +464,12 @@ Failure handling:
   - Docs: the seed limit states the "seed plus one" reason; the unset row
     of the options table no longer says a missing seed applies. Spec: the
     removal and rename rules as implemented, with move-out renames tracked
-    by SOW-0185. SOW-0185 gained option trade-offs, pinned citations and its
+    by SOW-0186. SOW-0186 gained option trade-offs, pinned citations and its
     decision record; SOW-0178 records the X6 reversal under its decisions.
 - Fourth bot round, on 89052f2 (3 threads, 2026-12-06); commit 9800352
   made alias checks also recheck registered routes that went through a
   symlink, because a route recorded under one target can be retargeted to
-  lead to a new file (the route map key is the old target). SOW-0185 gained
+  lead to a new file (the route map key is the old target). SOW-0186 gained
   a move-out rename acceptance criterion and names the signal its re-arm
   option would use.
 - Fifth bot round, on 9800352 (9 threads, 2026-12-07), decisions 14 and 15:
@@ -485,9 +485,12 @@ Failure handling:
   - Spec: the symlink-only file-name fallback, when the time range is kept,
     retarget and replacement handling, and when a removal rescans (the
     sixth round corrected this: a removal also rescans when a replacement
-    sits at the resolved path). SOW-0185: the move-out criterion
+    sits at the resolved path). SOW-0186: the move-out criterion
     needs a defined bound without an external rescan, and the rescan option
     no longer claims to cover files that come and go between two scans.
+- Master merge (2026-12-09): PR #32 used SOW-0185 for observed-time
+  paging, so the pending registry SOW this SOW created is now SOW-0186
+  (review replies and messages written earlier say SOW-0185).
 - Sixth bot round, on 309c933 (12 threads, 2026-12-08), decisions 16 and
   17:
   - Decision 16: a journal-file symlink retargeted by a create or rename
@@ -506,9 +509,9 @@ Failure handling:
     `CACHE_VERSION` 5 to 6. While testing, a file moved into the tree from
     outside turned out to be ignored (a one-sided rename), and removing a
     directory symlink unregisters nothing; both are older than this PR and
-    are tracked by SOW-0185.
+    are tracked by SOW-0186.
   - Wording: alias checks, the scan's growth (it sorts its files) and the
-    rescan rules in this SOW and the spec; SOW-0185's Purpose and the bound
+    rescan rules in this SOW and the spec; SOW-0186's Purpose and the bound
     for the later-symlink criterion.
 - Maintainer review on 9800352 (2026-12-07), handled after 7deeefa:
   - Blocking: `watch_directory` was quadratic (measured up to 90 s for 4,000
@@ -524,7 +527,7 @@ Failure handling:
     after the parent's watch were never reported. `outermost` now keeps a
     watch for such a directory, as before this PR.
   - Not new: a symlink created later under a watched parent is never
-    followed; tracked by SOW-0185 with an acceptance criterion.
+    followed; tracked by SOW-0186 with an acceptance criterion.
 - Chunk 7: regression notes in SOW-0045, 0123, 0156, 0174, 0176, 0178;
   SOW-0182/0183 template repairs (SOW-0182 facts also cover files without a
   tail hint, its gate is blocked on the Go analysis rather than a
@@ -815,7 +818,7 @@ the log-writer test race behind the failing coverage job is gone.
 
 ## Followup
 
-- SOW-0185 (pending): notify-initiated watch loss on shared inodes, and
+- SOW-0186 (pending): notify-initiated watch loss on shared inodes, and
   notify's recursive watch failing on an unreadable subdirectory.
 - Pending SOWs touched here (SOW-0165, SOW-0182, SOW-0183) keep their own
   scope.

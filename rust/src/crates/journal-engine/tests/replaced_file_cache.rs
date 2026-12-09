@@ -85,7 +85,7 @@ async fn replaced_file_is_not_served_from_the_old_files_cached_index() {
     // Replace the file atomically, as a copy or a rewrite would.
     // Staged next to it under another journal name, as rsync does; a file
     // moved in from outside the tree is a one-sided rename the registry
-    // does not track yet (SOW-0185).
+    // does not track yet (SOW-0186).
     let staging = directory.join(format!(
         "system@{}-0000000000000001-00000000000f4240.journal",
         Uuid::from_u128(4).simple()

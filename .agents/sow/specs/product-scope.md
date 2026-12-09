@@ -165,7 +165,7 @@ does not claim that a particular version has been published.
   rescan. Renames are handled when notify reports both paths; a journal file
   moved out of the watched tree (a rename reported with only its old path)
   stays registered, and one moved in from outside (only its new path) is not
-  registered, until a rescan (both tracked by SOW-0185). A directory reached only through
+  registered, until a rescan (both tracked by SOW-0186). A directory reached only through
   `..`, below that depth, or through a symlink below another watched
   directory keeps its own notify watch (notify follows a symlink only when
   it arms a watch, not one created later). A watched directory that no
@@ -177,11 +177,11 @@ does not claim that a particular version has been published.
   and inotify shares one watch per inode. Known limits: notify removes a
   watch on its own when a symlinked directory inside a recursive watch is
   deleted, which also disarms a separately watched target sharing its inode
-  (tracked by SOW-0185); and notify's recursive watch fails as a whole when a
+  (tracked by SOW-0186); and notify's recursive watch fails as a whole when a
   subdirectory cannot be read, so such a directory cannot be (re)armed; and
   a symlink to a directory created later inside a watched tree is neither
   watched nor scanned until that directory is watched explicitly (tracked
-  by SOW-0185).
+  by SOW-0186).
 - Core journal readers and writers are file-format implementations only. They
   must not execute external programs, probe host identity, read host identity
   files or registries, or enforce writer locks by default.

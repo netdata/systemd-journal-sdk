@@ -1,4 +1,4 @@
-# SOW-0185 - Registry Watch Loss In notify
+# SOW-0186 - Registry Watch Loss In notify
 
 ## Status
 
@@ -268,6 +268,12 @@ Failure handling:
 
 - Added the later-symlink limit from the PR #31 maintainer review, with its
   acceptance criterion and fix options.
+
+### 2026-12-09
+
+- Renumbered from SOW-0185 to SOW-0186 when PR #31 merged master: PR #32
+  had completed a different SOW under SOW-0185 (observed-time paging). PR
+  #31 review replies written before the merge cite this SOW as SOW-0185.
 
 ### 2026-12-08
 

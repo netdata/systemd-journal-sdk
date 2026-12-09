@@ -1,6 +1,10 @@
 # SOW Status
 
-Last updated: 2026-12-06
+Last updated: 2026-12-09
+
+## Completed SDK query work
+
+SOW-0185 delivered opt-in exact observed time and stable Logs pagination in Go and Rust. In observed-time mode, completed delta queries count every match in their cursor range, including rows beyond the returned page. A one-sided observed-time query preserves the supplied absolute microsecond endpoint.
 
 ## Backlog Order
 
@@ -37,7 +41,7 @@ order; the user may reorder it.
     after the stacked PRs merge).
 19. SOW-0182 - Rust last visible entry without collecting all offsets (tracked
     2026-12-02; after the stacked PRs merge).
-20. SOW-0185 - Registry watch loss in notify (tracked 2026-12-05 from
+20. SOW-0186 - Registry watch loss in notify (tracked 2026-12-05 from
     SOW-0184; needs a fix-choice decision at activation).
 21. SOW-0170 - Rust rewrite of Netdata systemd-journal.plugin (tracked; not
     now, by user decision 2026-11-03).
@@ -93,7 +97,7 @@ None.
 - SOW-0182 - Rust Last Visible Entry Without Collecting All Offsets: tracked
   2026-12-02 from the SOW-0176 regression; after the stacked PRs merge.
   Blocked on the Go counterpart analysis at activation.
-- SOW-0185 - Registry Watch Loss In notify: tracked 2026-12-05 from SOW-0184
+- SOW-0186 - Registry Watch Loss In notify: tracked 2026-12-05 from SOW-0184
   (decision 12A): a notify-initiated removal can disarm a watch sharing its
   inode, and notify's recursive watch fails on an unreadable subdirectory.
   Needs a fix-choice decision at activation.
@@ -112,7 +116,7 @@ None.
   the registry re-arms recreated and vanished watches, dedups journal files
   by resolved path, matches removals under any route (decision 13) and
   keeps files it cannot inspect; notify limits are
-  tracked by SOW-0185.
+  tracked by SOW-0186.
 
 - SOW-0174 - Rust Registry Unwatch Leaves Files When The Directory Key
   Differs: completed 2026-11-06. Unwatch forgets exactly the files no
