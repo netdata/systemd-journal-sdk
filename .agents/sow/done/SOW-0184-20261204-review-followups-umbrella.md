@@ -519,6 +519,16 @@ Failure handling:
     instead of one per query.
   - Cubic: the seventh-round validation text sat inside the sixth-round
     paragraph; moved to its own entry.
+- Cubic round on e6fae72 (4 threads, 2026-12-09):
+  - The retarget refresh resolved each moved route twice; a transient error
+    on the second resolution, after the route was removed, lost the
+    registration. It now resolves each route once and reuses the result.
+  - The "one rebuild" claim for a missed replacement was wrong for archived
+    files: the old cached index still matches the stale identity and stays
+    fresh until evicted. The spec and SOW-0186 now say so.
+  - Spec wording for alias events split into direct sentences.
+  - Not changed: no test forces `IndexError::FileReplaced`; that needs a
+    test-only hook in the indexer, and a timing-based test would be flaky.
 - Master merge (2026-12-09): PR #32 used SOW-0185 for observed-time
   paging, so the pending registry SOW this SOW created is now SOW-0186
   (review replies and messages written earlier say SOW-0185).

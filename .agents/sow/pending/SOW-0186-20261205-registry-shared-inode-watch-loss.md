@@ -52,9 +52,12 @@ Facts:
   tree reports only the symlink, whose name is not a journal file
   (`remove_event_path` returns early), so the files registered through it
   stay registered until a rescan. A move-in that replaces a registered file
-  leaves its old identity recorded: since the PR #31 maintainer review, the
-  first index of the new file updates it (one rebuild), but until then a
-  cached index of the old file can still be served.
+  leaves its old identity recorded, so the old file's cached index still
+  matches it and is served while that cache entry is fresh: for an archived
+  file, until the entry is evicted. Since the PR #31 maintainer review, an
+  index built for the new file (once the old entry expires or is evicted)
+  records the new identity, so it is not rebuilt on every query; the stale
+  window itself is only closed by fixing the move-in event.
 - Found in the PR #31 maintainer review (2026-12-07): a symlink to a
   directory created inside a watched tree after its watch was armed is not
   followed. notify adds watches on create or move only for events flagged

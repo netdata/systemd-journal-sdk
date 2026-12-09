@@ -128,7 +128,9 @@ impl Repository {
         &mut self,
         confirmed: &std::collections::HashMap<PathBuf, File>,
     ) -> bool {
-        let moved: Vec<File> = self
+        // Each route is resolved once: resolving it again after removing it
+        // could hit a transient error and lose the registration.
+        let moved: Vec<(File, Option<PathBuf>)> = self
             .routes
             .iter()
             .filter(|(recorded, file)| recorded.as_path() != file.as_path())
@@ -137,23 +139,26 @@ impl Repository {
             // too: keeping it would keep the old target's identity and cached
             // index. Other errors (permissions, I/O, a stale network mount) may
             // be transient and keep the registration, as a rescan does.
-            .filter(
+            .filter_map(
                 |(recorded, file)| match std::fs::canonicalize(file.as_path()) {
-                    Ok(now) => now != **recorded,
-                    Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+                    Ok(now) if now != *recorded => Some((file.clone(), Some(now))),
+                    Ok(_) => None,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        Some((file.clone(), None))
+                    }
+                    Err(_) => None,
                 },
             )
-            .map(|(_, file)| file.clone())
             .collect();
-        for file in &moved {
+        for (file, _) in &moved {
             info!("registered route now leads elsewhere: {:?}", file.path());
             if let Err(e) = self.remove(file) {
                 error!("failed to remove retargeted file: {}", e);
             }
         }
         let any_moved = !moved.is_empty();
-        for file in moved {
-            let Ok(now) = std::fs::canonicalize(file.as_path()) else {
+        for (file, now) in moved {
+            let Some(now) = now else {
                 info!("registered route no longer resolves: {:?}", file.path());
                 continue;
             };
@@ -165,7 +170,7 @@ impl Repository {
             if reached {
                 continue;
             }
-            if let Err(e) = self.insert(file) {
+            if let Err(e) = self.insert_resolved(file, Some(now)) {
                 error!("failed to insert retargeted file: {}", e);
             }
         }

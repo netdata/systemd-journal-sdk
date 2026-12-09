@@ -155,9 +155,9 @@ does not claim that a particular version has been published.
   inode or creation time) is registered again by the next scan that reaches
   it through any watched directory, or by a create or rename event for its
   path. Events are matched by resolved path: a creation under another route
-  of a registered file is ignored unless the file there was replaced, which
-  registers it again under its route, and so is a creation for a registered
-  file that was not replaced; a removal under the registered route, or under
+  of a registered file is ignored unless the file there was replaced; then it
+  is registered again under its registered route. A creation for a
+  registered file that was not replaced is also ignored; a removal under the registered route, or under
   another route once the file is gone or replaced by a different file,
   unregisters it. When the file still exists after such a removal (only the
   registered route went away, or a replacement now sits at the resolved
@@ -1026,8 +1026,12 @@ Accepted reader API layers:
   result for a file that is no longer the one registered, so a late index of
   a replaced or retargeted file cannot overwrite the new file's time range.
   A result whose identity matches the file now at the path is applied and
-  its identity recorded, so a replacement the registry did not see (a move
-  into the tree) costs one rebuild, not one per query.
+  its identity recorded, so once a new file's index is built after a
+  replacement the registry did not see (a move into the tree), later queries
+  use it instead of rebuilding it. Until then, the old file's cached index
+  still matches the stale recorded identity and is served while its cache
+  entry is fresh, which for an archived file is until it is evicted
+  (tracked by SOW-0186).
   Generation-5 entries miss, so every cached file reindexes once after
   upgrade. An unknown identity on either side (a platform that reports
   neither inode nor creation time) skips the check.
