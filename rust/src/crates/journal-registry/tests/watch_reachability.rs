@@ -926,3 +926,119 @@ fn journal_file_symlink_retargeted_to_dangling_path_is_unregistered() {
         None
     );
 }
+
+/// A symlinked route that cannot be resolved for a reason other than a
+/// missing target (here a permission error) keeps its registration, as a
+/// rescan keeps files it cannot inspect (PR #31 maintainer review).
+#[cfg(unix)]
+#[test]
+fn unresolvable_symlink_route_keeps_registration() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("system.journal"), b"").unwrap();
+    let alias = root.join("system.journal");
+    symlink(data.join("system.journal"), &alias).unwrap();
+    let (monitor, mut events) = Monitor::new().unwrap();
+    let registry = Registry::new(monitor);
+    registry.watch_directory(root.to_str().unwrap()).unwrap();
+    assert_eq!(registered_paths(&registry), vec![alias.clone()]);
+
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = std::fs::canonicalize(&alias).is_err();
+    if denied {
+        // Any symlink created in a watched tree triggers the retarget check.
+        symlink(dir.path(), root.join("trigger.link")).unwrap();
+        drain_for(&registry, &mut events, Duration::from_millis(500));
+    }
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !denied {
+        eprintln!("skipped: permissions are not enforced for this user");
+        return;
+    }
+    assert_eq!(registered_paths(&registry), vec![alias]);
+}
+
+/// A replacement reported only under an alias of a registered file (its
+/// target directory is watched too) re-registers the file under its route
+/// (PR #31 maintainer review).
+#[cfg(unix)]
+#[test]
+fn replacement_seen_through_alias_reregisters_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    let target = data.join("system.journal");
+    std::fs::write(&target, b"").unwrap();
+    let alias = root.join("system.journal");
+    std::os::unix::fs::symlink(&target, &alias).unwrap();
+    let (monitor, mut events) = Monitor::new().unwrap();
+    let registry = Registry::new(monitor);
+    registry.watch_directory(root.to_str().unwrap()).unwrap();
+    registry.watch_directory(data.to_str().unwrap()).unwrap();
+    assert_eq!(registered_paths(&registry), vec![alias.clone()]);
+    let file = File::from_path(&alias).unwrap();
+    let indexed = registry.file_identity(&file);
+    registry.update_time_range(
+        &file,
+        indexed.as_ref(),
+        Seconds(1),
+        Seconds(2),
+        Seconds(3),
+        false,
+    );
+
+    replace_file(&target);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while registry.file_identity(&file) == indexed && Instant::now() < deadline {
+        drain_for(&registry, &mut events, Duration::from_millis(50));
+    }
+    assert_ne!(registry.file_identity(&file), indexed);
+    assert!(
+        matches!(
+            time_ranges(&registry).as_slice(),
+            [(path, journal_registry::TimeRange::Unknown)] if path == &alias
+        ),
+        "{:?}",
+        time_ranges(&registry)
+    );
+}
+
+/// An index result for the file now at the path is applied even when the
+/// registry has not processed the replacement yet, and its identity becomes
+/// the recorded one (PR #31 maintainer review).
+#[test]
+fn time_range_for_current_file_is_applied_before_replacement_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("system.journal");
+    std::fs::write(&journal, b"").unwrap();
+    let (monitor, _events) = Monitor::new().unwrap();
+    let registry = Registry::new(monitor);
+    registry
+        .watch_directory(dir.path().to_str().unwrap())
+        .unwrap();
+    let file = File::from_path(&journal).unwrap();
+
+    replace_file(&journal);
+    let current = journal_registry::FileIdentity::of(&journal);
+    assert_ne!(registry.file_identity(&file), current);
+    registry.update_time_range(
+        &file,
+        current.as_ref(),
+        Seconds(1),
+        Seconds(2),
+        Seconds(3),
+        false,
+    );
+    assert!(matches!(
+        time_ranges(&registry).as_slice(),
+        [(_, journal_registry::TimeRange::Bounded { .. })]
+    ));
+    assert_eq!(registry.file_identity(&file), current);
+}

@@ -51,7 +51,10 @@ Facts:
   registered until a rescan. Removing a directory symlink inside a watched
   tree reports only the symlink, whose name is not a journal file
   (`remove_event_path` returns early), so the files registered through it
-  stay registered until a rescan.
+  stay registered until a rescan. A move-in that replaces a registered file
+  leaves its old identity recorded: since the PR #31 maintainer review, the
+  first index of the new file updates it (one rebuild), but until then a
+  cached index of the old file can still be served.
 - Found in the PR #31 maintainer review (2026-12-07): a symlink to a
   directory created inside a watched tree after its watch was armed is not
   followed. notify adds watches on create or move only for events flagged

@@ -133,11 +133,16 @@ impl Repository {
             .iter()
             .filter(|(recorded, file)| recorded.as_path() != file.as_path())
             .filter(|(recorded, file)| confirmed.get(*recorded) != Some(*file))
-            // A route that no longer resolves (a dangling symlink) moved too:
-            // keeping it would keep the old target's identity and cached index.
-            .filter(|(recorded, file)| {
-                std::fs::canonicalize(file.as_path()).map_or(true, |now| now != **recorded)
-            })
+            // A route whose target no longer exists (a dangling symlink) moved
+            // too: keeping it would keep the old target's identity and cached
+            // index. Other errors (permissions, I/O, a stale network mount) may
+            // be transient and keep the registration, as a rescan does.
+            .filter(
+                |(recorded, file)| match std::fs::canonicalize(file.as_path()) {
+                    Ok(now) => now != **recorded,
+                    Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+                },
+            )
             .map(|(_, file)| file.clone())
             .collect();
         for file in &moved {
@@ -898,13 +903,16 @@ impl Registry {
     fn insert_event_file(inner: &mut RegistryInner, path: &Path, file: File) {
         // A path that leads to no file (a dangling symlink, or a file already
         // gone) is skipped, as the scan skips it.
-        if std::fs::metadata(path).is_err() {
+        if std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
             return;
         }
-        if inner.repository.is_alias(path)
-            || (inner.repository.file_metadata.contains_key(&file)
-                && !inner.repository.replaced(&file))
-        {
+        if inner.repository.is_alias(path) {
+            // The event may be the only sign that the file under another
+            // registered route was replaced.
+            Self::reinsert_if_replaced(inner, path);
+            return;
+        }
+        if inner.repository.file_metadata.contains_key(&file) && !inner.repository.replaced(&file) {
             return;
         }
         info!("inserting file: {:?}", file.path());
@@ -972,6 +980,24 @@ impl Registry {
         }
     }
 
+    fn reinsert_if_replaced(inner: &mut RegistryInner, path: &Path) {
+        let Some(registered) = std::fs::canonicalize(path)
+            .ok()
+            .and_then(|real| inner.repository.routes.get(&real).cloned())
+        else {
+            return;
+        };
+        if !inner.repository.replaced(&registered) {
+            return;
+        }
+        info!("registered file was replaced: {:?}", registered.path());
+        if let Err(e) = inner.repository.remove(&registered) {
+            error!("failed to remove replaced file: {}", e);
+        }
+        if let Err(e) = inner.repository.insert(registered) {
+            error!("failed to insert replacement file: {}", e);
+        }
+    }
     fn insert_renamed_new_path(inner: &mut RegistryInner, new_path: &Path) {
         if !Self::is_watched(inner, new_path) {
             return;
@@ -1015,11 +1041,25 @@ impl Registry {
     ) {
         let mut inner = self.inner.write();
         if FileIdentity::differs(source, inner.repository.identities.get(file)) {
-            trace!(
-                "ignoring time range indexed from a replaced file: {:?}",
-                file.path()
-            );
-            return;
+            // The registry may have missed the replacement (an event it cannot
+            // act on, such as a move into the tree); a result for the file now
+            // at the path is current, and its identity becomes the recorded one.
+            let current = FileIdentity::of(file.as_path());
+            match source {
+                Some(source) if current.as_ref() == Some(source) => {
+                    inner
+                        .repository
+                        .identities
+                        .insert(file.clone(), source.clone());
+                }
+                _ => {
+                    trace!(
+                        "ignoring time range indexed from a replaced file: {:?}",
+                        file.path()
+                    );
+                    return;
+                }
+            }
         }
 
         let time_range = if online {

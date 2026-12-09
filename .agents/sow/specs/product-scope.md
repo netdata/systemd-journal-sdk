@@ -144,8 +144,8 @@ does not claim that a particular version has been published.
   file is indexed again. A registered route through a symlink that now leads
   to another file (a retargeted symlink) is registered again with a fresh
   time range, dropped when the registration reaching its new target still
-  leads there, or unregistered when it no longer resolves (a dangling
-  symlink). This is checked on each scan (skipping routes the scan just
+  leads there, or unregistered when its target no longer exists (a dangling
+  symlink); other resolution errors keep the registration. This is checked on each scan (skipping routes the scan just
   resolved) and when a symlink to a directory or a journal file is created
   inside a watched tree, not per event, so alias checks need no walk over
   registered routes and the work per scan grows with the number of journal
@@ -155,8 +155,9 @@ does not claim that a particular version has been published.
   inode or creation time) is registered again by the next scan that reaches
   it through any watched directory, or by a create or rename event for its
   path. Events are matched by resolved path: a creation under another route
-  of a registered file is ignored, as is a creation for a registered file
-  that was not replaced; a removal under the registered route, or under
+  of a registered file is ignored unless the file there was replaced, which
+  registers it again under its route, and so is a creation for a registered
+  file that was not replaced; a removal under the registered route, or under
   another route once the file is gone or replaced by a different file,
   unregisters it. When the file still exists after such a removal (only the
   registered route went away, or a replacement now sits at the resolved
@@ -1018,9 +1019,15 @@ Accepted reader API layers:
   from, taken before the file is opened. The cache is keyed by path, so a
   cached index is used only while the registry's file under that path has
   the same identity (`Registry::file_identity`); otherwise it is rebuilt.
+  The indexer reads the identity before and after opening the file and
+  fails with `IndexError::FileReplaced` when they differ, so an index never
+  carries the identity of another file.
   `Registry::update_time_range` takes the index's identity and ignores a
   result for a file that is no longer the one registered, so a late index of
   a replaced or retargeted file cannot overwrite the new file's time range.
+  A result whose identity matches the file now at the path is applied and
+  its identity recorded, so a replacement the registry did not see (a move
+  into the tree) costs one rebuild, not one per query.
   Generation-5 entries miss, so every cached file reindexes once after
   upgrade. An unknown identity on either side (a platform that reports
   neither inode nor creation time) skips the check.

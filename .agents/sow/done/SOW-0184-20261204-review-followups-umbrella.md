@@ -500,6 +500,25 @@ Failure handling:
   - Not changed: treating a rename reported with only its old path as a
     removal does unregister the file, because `registered_route` returns the
     registration when the path is gone, so SOW-0186's option stands.
+- Maintainer review of 0d1ec94 (2026-12-09, approved with three
+  non-blocking comments) and one cubic comment; the user chose to fix all of
+  them in this PR and request approval again:
+  - Only a missing target unregisters a symlinked route; a permission, I/O
+    or stale-mount error keeps it, as a rescan does (0d1ec94 had dropped it
+    on any error). Event inserts likewise skip only a missing path.
+  - The indexer reads the file identity again after opening it and fails
+    with `IndexError::FileReplaced` when it changed, so an index never
+    carries another file's identity (the old comment claimed a mismatch was
+    harmless, which held only after the registry saw the replacement).
+  - An event reported under an alias of a registered file now checks
+    whether that file was replaced and registers it again; before, the
+    alias check returned first and the old identity stayed.
+  - `update_time_range` applies a result whose identity matches the file
+    now at the path and records that identity, so a replacement the
+    registry missed (a move into the tree, SOW-0186) costs one rebuild
+    instead of one per query.
+  - Cubic: the seventh-round validation text sat inside the sixth-round
+    paragraph; moved to its own entry.
 - Master merge (2026-12-09): PR #32 used SOW-0185 for observed-time
   paging, so the pending registry SOW this SOW created is now SOW-0186
   (review replies and messages written earlier say SOW-0185).
@@ -688,16 +707,26 @@ Real-use evidence:
   reached files) and `reinserted_route_drops_previous_resolution` (insert
   drops the previous route). `retargeted_journal_file_symlink_drops_old_time_range`
   also passes with the symlink refresh disabled, because the identity check
-  catches the same case; it guards the end-to-end behavior. Seventh round:
-  registry suite (65 tests) passes 3 times in a row; `cargo test
-  --workspace` 815 passed, 0 failed after the master merge, and `go test
-  ./journal/...` passes; `journal_file_symlink_retargeted_to_dangling_path_is_unregistered`
-  fails with either change disabled; clippy has no finding on a changed
-  line; duplication, lizard and audit clean. The scan
+  catches the same case; it guards the end-to-end behavior. The scan
   benchmark (same method, best of 3, same session) shows no regression
   against the previous round's ratio: 10,000 files 146 ms vs base 74 ms
   without a symlink, 172 ms vs 93 ms with one (the host ran faster than on
   2026-12-07, so compare ratios, not absolute times).
+- Seventh round (2026-12-09):
+  registry suite (65 tests) passes 3 times in a row; `cargo test
+  --workspace` 815 passed, 0 failed after the master merge, and `go test
+  ./journal/...` passes; `journal_file_symlink_retargeted_to_dangling_path_is_unregistered`
+  fails with either change disabled; clippy has no finding on a changed
+  line; duplication, lizard and audit clean.
+- Maintainer approval round (2026-12-09): registry, index and engine suites
+  (189 tests) pass 3 times in a row; `cargo test --workspace` and gates as
+  listed in the execution log. Each registry fix fails its own new test when
+  disabled: `unresolvable_symlink_route_keeps_registration`,
+  `replacement_seen_through_alias_reregisters_file`,
+  `time_range_for_current_file_is_applied_before_replacement_event`. The
+  indexer's second identity check has no deterministic test: the window is
+  between two `stat` calls around the open, and the SDK has no fault hook
+  there; review covers it.
 - Decision 13 change (registry only): the registry suite passed 5 times in
   a row; clippy has no finding on the changed lines; `cargo fmt --check`
   clean; duplication gate OK; lizard reports no function over 20 in the

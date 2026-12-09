@@ -39,6 +39,11 @@ pub enum IndexError {
     #[error("missing required offset in journal file")]
     MissingOffset,
 
+    /// The file was replaced while it was being opened for indexing; the
+    /// next query indexes the new file.
+    #[error("journal file was replaced while being indexed")]
+    FileReplaced,
+
     /// Underlying journal file error
     #[error("journal error: {0}")]
     Journal(#[from] journal_core::error::JournalError),
