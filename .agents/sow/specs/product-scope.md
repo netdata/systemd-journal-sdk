@@ -117,10 +117,74 @@ does not claim that a particular version has been published.
   Registry File::as_path supplies the original filesystem path. File::path
   retains ordinary UTF8 text; newly supported non-UTF8 paths return a reserved
   NUL-prefixed hexadecimal Unix key, which must not be used for filesystem I/O.
-  Metadata deserialization reconstructs those native paths. CACHE_VERSION stays
-  at 4: ordinary serialization and Hash inputs are unchanged, and new raw-path
-  keys cannot alias ordinary paths. Per-file metadata adds one optional pointer;
+  Metadata deserialization reconstructs those native paths. That change kept
+  CACHE_VERSION (then 4; generation 6 now, see the file-index cache rules
+  below): ordinary serialization and Hash inputs are unchanged, and new
+  raw-path keys cannot alias ordinary paths. Per-file metadata adds one optional pointer;
   no per-row storage or index interpretation changes.
+- Rust registry watches (SOW-0174, SOW-0184): directories are keyed by their
+  lexical absolute path and may overlap. The scan and notify follow symlinked
+  directories and journal files as the Netdata plugin does
+  (`netdata/netdata @ c2f7f7a695`
+  `src/collectors/systemd-journal.plugin/systemd-journal-files.c:643-707`):
+  each directory is scanned once by its resolved path, ten levels deep at
+  most, and the first route to reach a directory wins, as in Netdata. A
+  journal file reached by more than one route is registered once, as systemd
+  keys files by their resolved path
+  (`systemd/systemd @ v262` `src/libsystemd/sd-journal/sd-journal.c:1650-1656`).
+  A scan keeps the first route whose file name is not a symlink, because the
+  name gives the file's source and status, and falls back to the first route
+  found when every route's file name is a symlink (so a journal reached only
+  as `alias.journal` is still registered); among directory routes it keeps
+  the first found, since the walk order follows the filesystem's directory
+  order and notify reports events under a route it picks the same way. A
+  rescan that reaches a registered file by another route keeps the
+  registration and its indexed time range while the registered route still
+  leads to the same file; otherwise the registration is replaced and the
+  file is indexed again. A registered route through a symlink that now leads
+  to another file (a retargeted symlink) is registered again with a fresh
+  time range, dropped when the registration reaching its new target still
+  leads there, or unregistered when its target no longer exists (a dangling
+  symlink); other resolution errors keep the registration. This is checked on each scan (skipping routes the scan just
+  resolved) and when a symlink to a directory or a journal file is created
+  inside a watched tree, not per event, so alias checks need no walk over
+  registered routes and the work per scan grows with the number of journal
+  files (plus sorting them). A retarget that moved a registration rescans the
+  watched directories, so a route the registry suppressed for the old target
+  takes over. A file replaced at its registered path (a different device,
+  inode or creation time) is registered again by the next scan that reaches
+  it through any watched directory, or by a create or rename event for its
+  path. Events are matched by resolved path: a creation under another route
+  of a registered file is ignored unless the file there was replaced; then it
+  is registered again under its registered route. A creation for a
+  registered file that was not replaced is also ignored; a removal under the registered route, or under
+  another route once the file is gone or replaced by a different file,
+  unregisters it. When the file still exists after such a removal (only the
+  registered route went away, or a replacement now sits at the resolved
+  path), the watched directories are rescanned so a remaining route takes
+  over; a removal under an unregistered route of a file that is unchanged
+  rescans nothing, and removing a directory symlink unregisters nothing
+  (its name is not a journal file), so its files stay registered until a
+  rescan. Renames are handled when notify reports both paths; a journal file
+  moved out of the watched tree (a rename reported with only its old path)
+  stays registered, and one moved in from outside (only its new path) is not
+  registered, until a rescan (both tracked by SOW-0186). A directory reached only through
+  `..`, below that depth, or through a symlink below another watched
+  directory keeps its own notify watch (notify follows a symlink only when
+  it arms a watch, not one created later). A watched directory that no
+  longer exists is dropped with its files, as systemd frees a deleted journal directory; a `..` path
+  is dropped only when its own removal is reported, and one recreated before
+  its removal is handled is re-armed. A rescan keeps files under a
+  subdirectory it cannot read. Every watch removal the registry makes
+  rebuilds the watcher, because notify drops nested watches by path prefix
+  and inotify shares one watch per inode. Known limits: notify removes a
+  watch on its own when a symlinked directory inside a recursive watch is
+  deleted, which also disarms a separately watched target sharing its inode
+  (tracked by SOW-0186); and notify's recursive watch fails as a whole when a
+  subdirectory cannot be read, so such a directory cannot be (re)armed; and
+  a symlink to a directory created later inside a watched tree is neither
+  watched nor scanned until that directory is watched explicitly (tracked
+  by SOW-0186).
 - Core journal readers and writers are file-format implementations only. They
   must not execute external programs, probe host identity, read host identity
   files or registries, or enforce writer locks by default.
@@ -430,7 +494,12 @@ Current shared writer layout contract:
   through recovery and rotation. The effective boot also supplies ENTRY
   metadata and the indexed `_BOOT_ID` field.
   The realtime clamp floor comes from the persisted chain tail when one
-  exists; otherwise from the optional fresh-chain seed (Rust
+  exists: the tail realtime of the newest chain file with entries (empty
+  files, such as journald-rotated ones that copy the previous tail seqnum
+  with zero clocks, supply only sequence identity; SOW-0184). A tail realtime
+  outside systemd's range is no floor, and older files are not consulted,
+  because the boot ID and monotonic floor come from the same file. Otherwise
+  the floor comes from the optional fresh-chain seed (Rust
   `Config::fresh_realtime_seed_usec`, Go `LogConfig.FreshRealtimeSeedUsec`,
   SOW-0123). Unset, a fresh Rust chain starts at wall-clock time, so past
   caller realtime is clamped forward, while a fresh Go chain starts at zero.
@@ -945,6 +1014,27 @@ Accepted reader API layers:
   (user decision 2026-11-03): a live writer links DATA before it counts the
   entry, and SDK writers before v0.9.0 could close a file with the DATA links
   of a failed append.
+  Generation 6 (SOW-0184 decision 17): `FileIndex::source()` records the
+  identity (device, inode, creation time) of the file the index was built
+  from, taken before the file is opened. The cache is keyed by path, so a
+  cached index is used only while the registry's file under that path has
+  the same identity (`Registry::file_identity`); otherwise it is rebuilt.
+  The indexer reads the identity before and after opening the file and
+  fails with `IndexError::FileReplaced` when they differ, so an index never
+  carries the identity of another file.
+  `Registry::update_time_range` takes the index's identity and ignores a
+  result for a file that is no longer the one registered, so a late index of
+  a replaced or retargeted file cannot overwrite the new file's time range.
+  A result whose identity matches the file now at the path is applied and
+  its identity recorded, so once a new file's index is built after a
+  replacement the registry did not see (a move into the tree), later queries
+  use it instead of rebuilding it. Until then, the old file's cached index
+  still matches the stale recorded identity and is served while its cache
+  entry is fresh, which for an archived file is until it is evicted
+  (tracked by SOW-0186).
+  Generation-5 entries miss, so every cached file reindexes once after
+  upgrade. An unknown identity on either side (a platform that reports
+  neither inode nor creation time) skips the check.
 - Rust and Go also expose explicit Explorer execution
   strategy controls through their idiomatic APIs. `ExplorerStrategy::Traversal`
   is the default and remains the behavior of each product language's ordinary
@@ -981,25 +1071,35 @@ Accepted reader API layers:
   row immediately; no eligible row succeeds with no current entry. Exactness
   remains a separate cursor test. IDs normalize to 32 hexadecimal digits.
   This extension adds no persistent reader fields or changes to Netdata paths.
-- Live position contract (SOW-0045), Go and Rust file, directory and facade
-  readers, with or without matches: next/previous match stock libsystemd after
-  live appends. Head and an explicit tail are locations without a current
+- Live position contract (SOW-0045, SOW-0184), Go and Rust file, directory
+  and facade readers: the moves that apply matches (Go `Step`/`StepBack`,
+  Rust and facade next/previous) match stock libsystemd after live appends,
+  with or without matches; Go's raw `Next`/`Previous` helpers do not apply
+  matches. Head and an explicit tail are locations without a current
   entry: previous at the head and next at the tail return nothing, previous at
   the tail returns the newest entry. A failed move keeps the last returned
   entry as the location, so a later move continues from it into appended rows,
-  and file and directory getters keep returning that entry. Directory readers
-  report no current entry after a seek until the next successful move. Failed
+  and file and directory getters keep returning that entry. After a head,
+  tail, realtime or past-end cursor seek, directory readers report no current
+  entry until the next successful move; a cursor seek that finds a row makes
+  it current. Failed
   realtime-seek moves keep the seek location; unfiltered realtime search
   returns ENTRY read errors, including through the Go explorer's backward
   realtime anchor. A cursor seek (plain or directional, forward) that finds no
   entry at or after the cursor leaves a seek location after the last entry,
   not an explicit tail: there is no current entry, failed next moves keep it,
   later appends are returned, and previous returns the newest entry visible at
-  the seek. After a sequential directory read reaches EOF, the next forward
-  move polls every file again, so appends to any file are returned; the last
-  returned entry stays current until then. Live tail/EOF checks run the full refresh only
-  when the header changed: Go compares the entry count and the tail
-  entry-array fields, Rust compares the mapped entry count. Rust and Go mmap
+  the seek. libsystemd resolves that previous relative to the cursor's seqnum,
+  so the two differ only when rows with a lower seqnum are appended later. A
+  match added after the seek keeps the seek location. Previous after a
+  realtime seek resolves against the current population, so it returns rows
+  appended after the seek. After a sequential directory read reaches EOF,
+  later forward moves merge all files from each file's own end, as libsystemd
+  always does, so appends to any files return in time order; the last
+  returned entry stays current until then. Live tail/EOF checks, filtered and
+  unfiltered, run the full refresh only when the header changed: Go compares
+  the entry count and the tail entry-array fields, Rust compares the mapped
+  entry count. Rust and Go mmap
   readers read the header from a mapping without a system call, Go ReadAt
   readers with one header `pread`. Directional cursor seeks run the same check
   first, so they also see appended rows.

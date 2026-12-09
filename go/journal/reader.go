@@ -631,6 +631,16 @@ func (r *Reader) refreshEntryOffsets() (bool, error) {
 	return changed, nil
 }
 
+// refreshLiveEntries reloads the entry offsets when the live header shows a
+// changed population; libsystemd resolves seek locations against it.
+func (r *Reader) refreshLiveEntries() (bool, error) {
+	grown, err := r.liveEntriesChanged()
+	if err != nil || !grown {
+		return false, err
+	}
+	return r.refreshEntryOffsets()
+}
+
 // liveEntriesChanged reports whether the on-disk entry population may differ
 // from the loaded one. It reads only the header, as libsystemd reads n_entries
 // from its mapping, so an unchanged file keeps its cached windows.
@@ -725,21 +735,19 @@ func (r *Reader) loadEntryArray() error {
 	offset := r.header.entryArrayOffset
 	highest := offset
 	remaining := r.header.nEntries
+	limit := maxChainItems(r.fileSize)
 	for offset != 0 && remaining > 0 {
 		header, chunkOffsets, toRead, err := r.readEntryArrayChunk(offset, remaining)
 		if err != nil {
 			return r.recoverEntryArrayFailure(offset, remaining, offsets, chunkOffsets, err, previousRecovery)
 		}
+		if uint64(len(offsets))+uint64(len(chunkOffsets)) > limit {
+			return errCorruptObject
+		}
 		offsets = append(offsets, chunkOffsets...)
 		remaining -= toRead
-		if remaining > 0 && header.nextArrayOffset != 0 {
-			if header.nextArrayOffset <= highest {
-				if err := rejectArrayRevisit(r, r.header.entryArrayOffset, offset, header.nextArrayOffset, errCorruptObject); err != nil {
-					return err
-				}
-			} else {
-				highest = header.nextArrayOffset
-			}
+		if highest, err = followArrayLink(r, r.header.entryArrayOffset, offset, header, highest, remaining); err != nil {
+			return err
 		}
 		offset = header.nextArrayOffset
 	}
@@ -975,6 +983,14 @@ func (r *Reader) nextAfterTailRefresh() error {
 		r.parkAtEdge(location, edgeAfter)
 		return errEndOfEntries
 	}
+	// The header check costs no system call on mmap readers, so an unchanged
+	// file skips the full refresh, as libsystemd compares n_entries per file.
+	if grown, err := r.liveEntriesChanged(); err != nil {
+		return err
+	} else if !grown {
+		r.parkAtEdge(location, edgeAfter)
+		return errEndOfEntries
+	}
 	oldLen := len(r.entryOffsets)
 	changed, err := r.refreshEntryOffsets()
 	if err != nil {
@@ -1016,6 +1032,9 @@ func (r *Reader) Previous() error {
 	edge := r.edge
 	r.edge = edgeNone
 	if r.realtimeSeek != nil {
+		if _, err := r.refreshLiveEntries(); err != nil {
+			return err
+		}
 		idx, err := r.lastRealtimeIndexAtOrBefore(*r.realtimeSeek)
 		if err != nil {
 			// A failed move keeps the seek location, as libsystemd does.
@@ -1031,12 +1050,7 @@ func (r *Reader) Previous() error {
 		return nil
 	}
 	if edge == edgeTail {
-		// libsystemd resolves a tail location against the current population.
-		grown, err := r.liveEntriesChanged()
-		if err == nil && grown {
-			_, err = r.refreshEntryOffsets()
-		}
-		if err != nil {
+		if _, err := r.refreshLiveEntries(); err != nil {
 			r.edge = edgeTail
 			return err
 		}

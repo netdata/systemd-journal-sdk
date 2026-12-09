@@ -38,7 +38,9 @@ Inferences:
 
 Unknowns:
 
-- None.
+- The API shape for the derived behavior at 0 (a parameter on the core
+  normalizer or a separate function). This is public SDK surface, so it is
+  a user decision at activation.
 
 ### Acceptance Criteria
 
@@ -66,7 +68,7 @@ Risks:
 
 ## Pre-Implementation Gate
 
-Status: ready
+Status: needs-user-decision
 
 Problem / root-cause model:
 
@@ -111,6 +113,7 @@ Artifact impact plan:
 - End-user/operator docs: none.
 - End-user/operator skills: none.
 - SOW lifecycle: move to done when complete.
+- SOW-status.md: updated whenever this SOW changes state.
 
 Open-source reference evidence:
 
@@ -118,7 +121,11 @@ Open-source reference evidence:
 
 Open decisions:
 
-- None.
+- The API shape above, decided by the user at activation. Candidate shapes:
+  1. A parameter on the core normalizer (`normalize_journal_max_file_size`)
+     that selects the derived behavior at 0.
+  2. A separate core function for the derived behavior at 0, leaving the
+     core normalizer unchanged.
 
 ## Implications And Decisions
 
@@ -127,6 +134,34 @@ Open decisions:
 ## Plan
 
 1. See the implementation plan.
+
+## Implementation And Review Plan
+
+Implementation:
+
+- The project manager implements and validates the SOW in one chunk.
+
+Reviewers:
+
+- Whole-SOW self-review after local validation; tests are the gate. External
+  reviewers are not used.
+
+Repository boundary block for every external-agent prompt:
+
+```text
+CRITICAL REPOSITORY BOUNDARY:
+- Do not make changes outside this repository for any reason.
+- Repository path: current repository root.
+- You may inspect external references read-only when the task requires it.
+- Write, edit, delete, move, reset, checkout, install, generate, cache, or format nothing outside this repository.
+- The only write exception outside the repository is /tmp.
+- Prefer .local/ inside this repository for scratch work, generated temporary files, cloned references, logs, and working notes.
+```
+
+Failure handling:
+
+- A failing test or audit stops the work; the failure and its fix are
+  recorded in the Execution Log.
 
 ## Execution Log
 

@@ -450,6 +450,10 @@ implementation.
   repair (cursor seek past the end, explorer backward realtime seek error,
   sequential directory polling after EOF), plus the same cursor defect in
   Rust. Repaired and validated 2026-12-02; see `## Regression - 2026-12-01`.
+- 2026-12-04: follow-ups from the PR #14 review (past-end seek with later
+  matches, backward realtime seek on live files, sequential order after
+  end-of-data, end-of-data refresh cost); fixed in SOW-0184. See
+  `## Regression - 2026-12-04`.
 
 ## Regression - 2026-10-15
 
@@ -1173,3 +1177,54 @@ Validation:
 - Full suites: Go `go vet ./...`, `go test ./...` and `CGO_ENABLED=0 go vet`
   pass; Rust workspace tests pass. `cargo clippy` reports only pre-existing
   findings in untouched files.
+
+## Regression - 2026-12-04
+
+### What Broke
+
+The last PR #14 review found follow-ups in the 2026-12-01 repair:
+
+1. Go directory reader and facade, and Rust `DirectoryReader`: a match added
+   after a past-end cursor seek dropped the seek location.
+2. Rust `FileReader`: a filter present at seek time parked on the last
+   matching row, so a later match could not see newer rows; an error inside
+   the refiltered backward step left a wrong current entry.
+3. Go: a backward realtime seek missed rows appended after the seek.
+4. Sequential directory reads after end-of-data polled files in index order,
+   so appends to several live files came back out of time order.
+5. Go end-of-data steps re-walked the entry arrays on every call.
+6. Test gaps: the refresh-failure test did not assert `EIO`; a Rust position
+   test reused seqnum 4.
+
+### Why Validation Missed It
+
+The 2026-12-01 tests seeked past the end with no match change, appended to
+one file only, and did not count refresh work.
+
+### Fix
+
+Implemented in SOW-0184 (decisions 2A and 6A): the past-end location
+survives filter changes in both languages and parks on the last entry
+regardless of the filter; a failed refiltered step restores the parked
+position; Go refreshes live entries before a backward realtime seek;
+sequential reads merge all files after end-of-data, as libsystemd always
+merges (`systemd/systemd @ v260.1`
+`src/libsystemd/sd-journal/sd-journal.c:1138`, `:1155`); Go checks the
+header (`liveEntriesChanged`) before re-walking, as libsystemd compares
+`n_entries` (`sd-journal.c:1009-1016`). `product-scope.md` states the live
+position contract.
+
+### Validation
+
+Fail-before tests in `go/journal/reader_follow_regression_test.go` and
+`rust/src/journal/src/tests/position_contract.rs`; each fails with its fix
+reverted (sequential order: got seqnum 7, want 6, in both languages; Go
+end-of-data refresh: 3 refreshes, want 0). The Rust refiltered-step error
+restore has no fault-injection seam and is covered by review only. Full Go
+(CGO on and off) and Rust suites pass.
+
+### Lifecycle
+
+Reopened for this regression and completed again in the same change
+(SOW-0184, PR #31); the fix shipped with it, so the SOW stays completed in
+`done/`.

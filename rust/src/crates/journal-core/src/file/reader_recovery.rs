@@ -70,6 +70,7 @@ impl ReaderRecoveryCell {
 
 struct ArrayPrefix {
     next: Option<NonZeroU64>,
+    size: u64,
     available: usize,
     capacity: usize,
     partial: bool,
@@ -220,6 +221,7 @@ impl<M: MemoryMap> JournalFile<M> {
             .min(capacity);
         Ok(Some(ArrayPrefix {
             next: header.next_offset_array,
+            size,
             capacity,
             available,
             partial: end > extent,
@@ -302,7 +304,7 @@ impl<M: MemoryMap> JournalFile<M> {
     }
 
     fn discover_reader_prefix(&self) -> Result<Option<RecoveredPrefix>> {
-        let extent = self.window_manager.borrow_mut_checked()?.reader_extent()?;
+        let extent = self.reader_extent()?;
         let header = self.journal_header_ref();
         let mut remaining =
             usize::try_from(header.n_entries).map_err(|_| JournalError::InvalidOffset)?;
@@ -371,6 +373,7 @@ impl<M: MemoryMap> JournalFile<M> {
             remaining -= wanted;
             if remaining > 0 {
                 if let Some(next) = array.next {
+                    self.reject_recovery_link_overlap(array_offset, array.size, next, extent)?;
                     if Some(next) <= highest {
                         reject_array_revisit(head.unwrap(), array_offset, next, |at| {
                             self.recovery_array_prefix(at, extent)?
@@ -572,6 +575,7 @@ impl<M: MemoryMap> JournalFile<M> {
             remaining -= wanted;
             if remaining > 0 {
                 if let Some(next) = array.next {
+                    self.reject_recovery_link_overlap(at, array.size, next, extent)?;
                     if next <= highest {
                         reject_array_revisit(head, at, next, |prior| {
                             self.recovery_array_prefix(prior, extent)?
@@ -586,6 +590,29 @@ impl<M: MemoryMap> JournalFile<M> {
             offset = array.next;
         }
         Ok(count)
+    }
+
+    /// A link into the current array, or to an earlier array that extends
+    /// over it, makes two arrays share storage (the same rule as
+    /// `offset_array::Node::next`).
+    fn reject_recovery_link_overlap(
+        &self,
+        at: NonZeroU64,
+        size: u64,
+        next: NonZeroU64,
+        extent: u64,
+    ) -> Result<()> {
+        if next > at && next.get() - at.get() < size {
+            return Err(JournalError::InvalidOffsetArrayOffset);
+        }
+        if next < at {
+            if let Some(target) = self.recovery_array_prefix(next, extent)? {
+                if at.get() - next.get() < target.size {
+                    return Err(JournalError::InvalidOffsetArrayOffset);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn recovered_last_entry(&self) -> Option<Option<NonZeroU64>> {

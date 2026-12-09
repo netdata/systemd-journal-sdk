@@ -1,6 +1,6 @@
 # SOW Status
 
-Last updated: 2026-12-08
+Last updated: 2026-12-09
 
 ## Completed SDK query work
 
@@ -41,17 +41,19 @@ order; the user may reorder it.
     after the stacked PRs merge).
 19. SOW-0182 - Rust last visible entry without collecting all offsets (tracked
     2026-12-02; after the stacked PRs merge).
-20. SOW-0170 - Rust rewrite of Netdata systemd-journal.plugin (tracked; not
+20. SOW-0186 - Registry watch loss in notify (tracked 2026-12-05 from
+    SOW-0184; needs a fix-choice decision at activation).
+21. SOW-0170 - Rust rewrite of Netdata systemd-journal.plugin (tracked; not
     now, by user decision 2026-11-03).
-21. SOW-0171 - Continue sealing when reopening a sealed file (tracked; SOW-0156
+22. SOW-0171 - Continue sealing when reopening a sealed file (tracked; SOW-0156
     decision N1, 2026-11-03).
-22. SOW-0172 - Rust Log fails late on a relative directory (completed
+23. SOW-0172 - Rust Log fails late on a relative directory (completed
     2026-11-04, option A).
-23. SOW-0173 - Rust Registry skips files under a relative directory (completed
+24. SOW-0173 - Rust Registry skips files under a relative directory (completed
     2026-11-05, option A).
-24. SOW-0174 - Rust Registry unwatch leaves files when the directory key
+25. SOW-0174 - Rust Registry unwatch leaves files when the directory key
     differs (completed 2026-11-06, options A and 2B).
-25. SOW-0175 - Split the journalctl rewrites by responsibility (tracked by user
+26. SOW-0175 - Split the journalctl rewrites by responsibility (tracked by user
     decision 2026-11-07; after SOW-0097).
 
 ## Current
@@ -90,11 +92,31 @@ None.
 - SOW-0175 - Split The journalctl Rewrites By Responsibility: tracked
   2026-11-07 (SOW-0097 decision 7); after SOW-0097.
 - SOW-0183 - Rust Derived Rotation Size Single Owner: tracked 2026-12-02 from
-  the SOW-0156 regression; after the stacked PRs merge.
+  the SOW-0156 regression; after the stacked PRs merge. Needs a user decision
+  on the core API shape at activation.
 - SOW-0182 - Rust Last Visible Entry Without Collecting All Offsets: tracked
   2026-12-02 from the SOW-0176 regression; after the stacked PRs merge.
+  Blocked on the Go counterpart analysis at activation.
+- SOW-0186 - Registry Watch Loss In notify: tracked 2026-12-05 from SOW-0184
+  (decision 12A): a notify-initiated removal can disarm a watch sharing its
+  inode, and notify's recursive watch fails on an unreadable subdirectory.
+  Needs a fix-choice decision at activation.
 
 ## Recently Closed Or Completed
+
+- SOW-0184 - Review Follow-Ups After The Stack Merge: completed 2026-12-04.
+  Every follow-up from the PR #14-#30 reviews is implemented or recorded:
+  reader past-end, live-seek and end-of-data fixes, bounded ENTRY_ARRAY
+  walks, chain clocks from the newest file with entries, registry symlink
+  and vanished-directory handling, the log-writer test race. Regression
+  notes are in SOW-0045, 0123, 0156, 0174, 0176 and 0178. Reopened
+  2026-12-05 for the PR #31 review round (decisions 8-12) and completed again
+  2026-12-06: live readers re-read the file size before rejecting a grown
+  chain, backward array links that overlap are rejected in both languages,
+  the registry re-arms recreated and vanished watches, dedups journal files
+  by resolved path, matches removals under any route (decision 13) and
+  keeps files it cannot inspect; notify limits are
+  tracked by SOW-0186.
 
 - SOW-0174 - Rust Registry Unwatch Leaves Files When The Directory Key
   Differs: completed 2026-11-06. Unwatch forgets exactly the files no
@@ -172,14 +194,15 @@ None.
 - SOW-0045 - Go Reader Alignment Optimization: 2026-12-01 regression
   (PR #14 review) repaired 2026-12-02: cursor seeks past the end follow later
   appends in Go and Rust, the Go explorer reports backward realtime seek
-  errors, and sequential directory reads poll earlier files after EOF.
+  errors, and sequential directory reads merge all files after EOF
+  (SOW-0184).
   Earlier: regression repair completed
   2026-11-01. Go and Rust file, directory and facade readers follow the
   libsystemd position table, observe live appends exactly once (including under
   installed filters), keep the last entry after a failed move and return
   realtime-search errors. Go mmap live checks read a dedicated header mapping
   with no system call. The contract matrices, interoperability matrices and the
-  v262 journalctl query matrix (3,586/3,586) pass.
+  v262 journalctl query matrix (3,587/3,587) pass.
 
 - SOW-0048 - Netdata OTEL Writer SDK Integration: closed 2026-10-31 as obsolete;
   Netdata's OTel backend no longer writes journal files.

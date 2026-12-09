@@ -42,5 +42,5 @@ pub mod repository;
 pub mod time_range;
 
 pub use registry::{Monitor, Registry, RegistryError};
-pub use repository::{File, FileInfo, Origin, Source, Status};
+pub use repository::{File, FileIdentity, FileInfo, Origin, Source, Status};
 pub use time_range::TimeRange;

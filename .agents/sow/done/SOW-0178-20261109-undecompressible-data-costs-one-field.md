@@ -306,6 +306,8 @@ None.
 
 - 2026-11-25: PR #28 review found query paths the same-failure scan missed.
   See `## Regression - 2026-11-25`.
+- 2026-12-04: the legacy `jf` crate lacked the lz4 expansion bound (PR #28
+  follow-up); fixed in SOW-0184. See `## Regression - 2026-12-04`.
 
 ## Regression - 2026-11-25
 
@@ -361,6 +363,10 @@ Decisions (user, 2026-11-25):
   unpublished and used only by `journal_reader_ffi`, which returns the error
   code of each call; a C caller that keeps enumerating still pays one
   allocation per call there.
+- 2026-12-04 (user, via SOW-0184 inventory item X6): the `jf` lz4 path
+  gets the same 255x bound, reversing the 2026-11-25 scope above; the
+  duplication gate passes with it. The reversal was not called out at that
+  approval; the user confirmed keeping it on 2026-12-06.
 - `docs/Reader-APIs.md` names the Explorer indexed-values exception.
 
 Fix:
@@ -422,3 +428,38 @@ Validation:
 
 Lesson: a same-failure scan lists the callers of every function that can
 return the error, not only the call sites of the lowest-level function.
+
+## Regression - 2026-12-04
+
+### What Broke
+
+The PR #28 follow-up review found that the legacy `jf` crate's
+`lz4_uncompressed_size` accepted any size prefix, while the SDK readers bound
+it by lz4's maximum 255x expansion, so a crafted prefix could request a huge
+allocation there.
+
+### Why Validation Missed It
+
+Not a missed scan: the 2026-11-25 user decision (scope of 3A) left `jf`
+unchanged, because copying the bound there grew the duplication the CI gate
+enforces.
+
+### Fix
+
+Implemented in SOW-0184 (inventory item X6, approved with its
+recommendations on 2026-12-04): `rust/src/crates/jf/journal_file/src/object.rs`
+rejects a size above `(payload length - 8) * LZ4_MAX_EXPANSION`. This
+reverses the 2026-11-25 decision; the duplication gate passes with this
+version (its baseline only shrank). The reversal was not called out when it
+was approved; the user confirmed keeping it on 2026-12-06.
+
+### Validation
+
+`lz4_size_prefix_beyond_maximum_expansion_is_rejected` passes; the Rust
+workspace passes.
+
+### Lifecycle
+
+Reopened for this regression and completed again in the same change
+(SOW-0184, PR #31); the fix shipped with it, so the SOW stays completed in
+`done/`.

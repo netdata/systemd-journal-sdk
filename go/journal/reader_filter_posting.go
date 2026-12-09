@@ -17,6 +17,7 @@ type filterPostingCursor struct {
 
 type filterPostingNode struct {
 	offset    uint64
+	size      uint64
 	next      uint64
 	remaining uint64
 	length    uint64
@@ -118,14 +119,8 @@ func (r *Reader) recoveredFilterPostingCount(header dataHeader) (uint64, error) 
 			return 0, readerBoundsError{start, wanted * r.offsetArrayItemSize(), r.fileSize}
 		}
 		remaining -= wanted
-		if remaining > 0 && array.nextArrayOffset != 0 {
-			if array.nextArrayOffset <= highest {
-				if err := rejectArrayRevisit(r, header.entryArrayOffset, offset, array.nextArrayOffset, errCorruptObject); err != nil {
-					return 0, err
-				}
-			} else {
-				highest = array.nextArrayOffset
-			}
+		if highest, err = followArrayLink(r, header.entryArrayOffset, offset, array, highest, remaining); err != nil {
+			return 0, err
 		}
 		offset = array.nextArrayOffset
 	}
@@ -147,8 +142,9 @@ func (r *Reader) filterPostingSlot(offset, index uint64) (uint64, error) {
 
 func (p *filterPostingCursor) appendNode(r *Reader) error {
 	remaining, offset := p.count-1, p.head
+	var last *filterPostingNode
 	if len(p.nodes) != 0 {
-		last := p.nodes[len(p.nodes)-1]
+		last = &p.nodes[len(p.nodes)-1]
 		remaining = last.remaining - last.length
 		offset = last.next
 		if remaining > 0 && offset <= p.highest {
@@ -158,6 +154,12 @@ func (p *filterPostingCursor) appendNode(r *Reader) error {
 				}
 			}
 		}
+		// The same storage-sharing rule as followArrayLink. Backward walks
+		// link nodes before reading any of their slots, so this is the
+		// check that keeps slot bytes from posing as an array.
+		if remaining > 0 && offset > last.offset && offset-last.offset < last.size {
+			return errCorruptObject
+		}
 	}
 	if remaining == 0 || offset == 0 {
 		return readerTailError{offset}
@@ -166,10 +168,13 @@ func (p *filterPostingCursor) appendNode(r *Reader) error {
 	if err != nil {
 		return err
 	}
+	if last != nil && offset < last.offset && last.offset-offset < array.object.size {
+		return errCorruptObject
+	}
 	if !r.recovery.Incomplete() && (offset > r.fileSize || array.object.size > r.fileSize-offset) {
 		return readerBoundsError{offset, array.object.size, r.fileSize}
 	}
-	p.nodes = append(p.nodes, filterPostingNode{offset: offset, next: array.nextArrayOffset, remaining: remaining, length: minUint64(remaining, capacity)})
+	p.nodes = append(p.nodes, filterPostingNode{offset: offset, size: array.object.size, next: array.nextArrayOffset, remaining: remaining, length: minUint64(remaining, capacity)})
 	p.highest = max(p.highest, offset)
 	return nil
 }

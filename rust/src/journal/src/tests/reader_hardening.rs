@@ -708,6 +708,44 @@ fn same_size_repair_restores_empty_exact_match_and_tail_once() {
     }
 }
 
+/// A filtered previous from a past-end location takes the same damaged-tail
+/// recovery as an ordinary step: the tail entry and its posting guard are
+/// damaged after the reader parked, and the match is installed afterwards.
+#[test]
+fn filtered_previous_from_past_end_recovers_damaged_tail() {
+    for compact in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("system.journal");
+        let bytes = hardening_fixture(&path, compact);
+        let arrays = array_graph(&bytes, compact);
+        let last = *arrays.last().unwrap().1.last().unwrap() as usize;
+        let payload_start = if compact { 72 } else { 64 };
+        let mut pair = u64_at(&bytes, 88) as usize;
+        loop {
+            let size = u64_at(&bytes, pair + 8) as usize;
+            if bytes[pair] == 1
+                && size >= payload_start
+                && &bytes[pair + payload_start..pair + size] == b"TAIL_PAIR=some"
+            {
+                break;
+            }
+            assert!(size >= 16 && pair + size < bytes.len());
+            pair += (size + 7) & !7;
+        }
+        let mut reader = FileReader::open(&path).unwrap();
+        while reader.next().unwrap() {}
+        let mut damaged = bytes.clone();
+        damaged[last..last + 16].fill(0);
+        damaged[pair + 48..pair + 56].fill(0);
+        std::fs::write(&path, &damaged).unwrap();
+        reader.add_match(b"TAIL_PAIR=some");
+        let step = reader.previous();
+        assert!(matches!(step, Ok(true)), "{compact}: previous={step:?}");
+        assert_eq!(reader.get_realtime_usec().unwrap(), 2003);
+        assert!(reader.recovery_status().incomplete());
+    }
+}
+
 #[test]
 fn realtime_seek_uses_requested_direction_and_range_with_recovery() {
     let temp = tempfile::tempdir().unwrap();
@@ -1963,4 +2001,54 @@ fn directional_cursor_uses_recovered_prefix_without_mutation() {
         assert_eq!(reader.get_realtime_usec().unwrap(), 2003);
         assert!(!reader.next().unwrap());
     }
+}
+
+fn small_journal(path: &Path, entries: u64) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let repo = RepoFile::from_path(path).unwrap();
+    let mut file = JournalFile::<MmapMut>::create(
+        &repo,
+        JournalFileOptions::new(test_uuid(1), test_uuid(2), test_uuid(3)),
+    )
+    .unwrap();
+    let mut writer = JournalWriter::new(&mut file, 1, test_uuid(4)).unwrap();
+    for i in 0..entries {
+        let message = format!("MESSAGE=row-{i}");
+        writer
+            .add_entry(&mut file, &[message.as_bytes()], 1000 + i, 100 + i)
+            .unwrap();
+    }
+    file.sync().unwrap();
+    drop(writer);
+    drop(file);
+}
+
+/// The entry-array item bound comes from the file size; a live reader whose
+/// cached size predates the writer's growth re-reads it before rejecting a
+/// valid listing (PR #31 review).
+#[test]
+fn live_listing_outgrowing_cached_size_is_not_rejected() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("live/system.journal");
+    small_journal(&path, 1);
+    // Cut the preallocated arena to the bytes in use, so the reader caches
+    // a small size.
+    let bytes = std::fs::read(&path).unwrap();
+    let used = u64_at(&bytes, 136) + u64_at(&bytes, u64_at(&bytes, 136) as usize + 8);
+    let used = (used + 7) & !7;
+    std::fs::write(&path, &bytes[..used as usize]).unwrap();
+
+    let repo = RepoFile::from_path(&path).unwrap();
+    let file = JournalFile::<Mmap>::open(&repo, 4096).unwrap();
+
+    // The writer grows the same file past what the cached size can hold.
+    let entries = used / 16 + 64;
+    let grown = temp.path().join("grown/system.journal");
+    small_journal(&grown, entries);
+    std::fs::write(&path, std::fs::read(&grown).unwrap()).unwrap();
+
+    let mut offsets = Vec::new();
+    let listed = file.entry_offsets(&mut offsets);
+    assert!(listed.is_ok(), "{listed:?} after {} offsets", offsets.len());
+    assert_eq!(offsets.len() as u64, entries);
 }

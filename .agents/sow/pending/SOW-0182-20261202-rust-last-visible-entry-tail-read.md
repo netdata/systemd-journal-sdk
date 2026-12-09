@@ -23,10 +23,12 @@ to fix it inside the open stack.
 
 Facts:
 
-- `rust/src/crates/journal-core/src/file/reader_recovery.rs`
+- `rust/src/crates/journal-core/src/file/reader_recovery.rs:394-416`
   `reader_last_visible_entry` collects every entry offset into a vector to
-  read the last one, for Online files (used by `list_boots` via
-  `rust/src/journal/src/boots.rs`). The work is O(entries) and allocates.
+  read the last one (used by `list_boots` via `rust/src/journal/src/boots.rs`)
+  for every Online file, and for any file whose header has no
+  `tail_entry_offset` (`header_size < 272`, older systemd), archived or not.
+  The work is O(entries) and allocates.
 - SOW-0176's regression fix bounds that allocation, but the full walk remains.
 
 Inferences:
@@ -64,7 +66,10 @@ Risks:
 
 ## Pre-Implementation Gate
 
-Status: needs-user-decision
+Status: blocked
+
+Blocked on: the Go counterpart analysis (Unknowns), done at activation.
+Scheduling was decided by the user on 2026-12-02 (after the stack merges).
 
 Problem / root-cause model:
 
@@ -106,6 +111,7 @@ Artifact impact plan:
 - End-user/operator docs: none.
 - End-user/operator skills: none.
 - SOW lifecycle: move to done when complete.
+- SOW-status.md: updated whenever this SOW changes state.
 
 Open-source reference evidence:
 
@@ -113,7 +119,7 @@ Open-source reference evidence:
 
 Open decisions:
 
-- Scheduling only; analysis may surface a design choice.
+- None now; the Go analysis may surface one.
 
 ## Implications And Decisions
 
@@ -122,6 +128,34 @@ Open decisions:
 ## Plan
 
 1. See the implementation plan.
+
+## Implementation And Review Plan
+
+Implementation:
+
+- The project manager implements and validates the SOW in one chunk.
+
+Reviewers:
+
+- Whole-SOW self-review after local validation; tests are the gate. External
+  reviewers are not used.
+
+Repository boundary block for every external-agent prompt:
+
+```text
+CRITICAL REPOSITORY BOUNDARY:
+- Do not make changes outside this repository for any reason.
+- Repository path: current repository root.
+- You may inspect external references read-only when the task requires it.
+- Write, edit, delete, move, reset, checkout, install, generate, cache, or format nothing outside this repository.
+- The only write exception outside the repository is /tmp.
+- Prefer .local/ inside this repository for scratch work, generated temporary files, cloned references, logs, and working notes.
+```
+
+Failure handling:
+
+- A failing test, audit or activation check (including the Go analysis)
+  stops the work; the failure and its fix are recorded in the Execution Log.
 
 ## Execution Log
 

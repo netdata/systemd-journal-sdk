@@ -72,7 +72,24 @@ Rust `Log` caller for reliance on the wall-clock floor.
 
 ## Plan
 
-Pending user decision.
+Decided (option A, 2026-11-03). At activation: check the Netdata Rust `Log`
+callers (read-only, under the repository boundary below) and record the
+result under Implications And Decisions, then change the Rust unset default
+to Go's zero floor, with tests in both languages plus the docs and product
+spec that state the defaults. If a caller relies on the wall-clock floor,
+stop and take it to the user before changing the default.
+
+Repository boundary block for every external-agent prompt:
+
+```text
+CRITICAL REPOSITORY BOUNDARY:
+- Do not make changes outside this repository for any reason.
+- Repository path: current repository root.
+- You may inspect external references read-only when the task requires it.
+- Write, edit, delete, move, reset, checkout, install, generate, cache, or format nothing outside this repository.
+- The only write exception outside the repository is /tmp.
+- Prefer .local/ inside this repository for scratch work, generated temporary files, cloned references, logs, and working notes.
+```
 
 ## Execution Log
 

@@ -32,10 +32,12 @@
 pub mod collection;
 pub mod error;
 pub mod file;
+pub mod identity;
 pub mod metadata;
 
 // Re-export only the public API types
 pub use crate::repository::file::{File, Origin, Source, Status};
+pub use crate::repository::identity::FileIdentity;
 pub use crate::repository::metadata::FileInfo;
 
 // Re-export workspace-internal types (hidden from public docs)
@@ -46,7 +48,7 @@ pub use crate::repository::collection::{Chain, Repository};
 pub use crate::repository::error::RepositoryError;
 
 // Crate-internal only
-pub(crate) use crate::repository::file::scan_journal_files;
+pub(crate) use crate::repository::file::{MAX_SCAN_DEPTH, scan_journal_tree};
 
 #[cfg(test)]
 mod tests {

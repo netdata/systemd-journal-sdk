@@ -636,20 +636,93 @@ impl PartialOrd for File {
     }
 }
 
-/// Scan a directory recursively for journal files
+/// Directories more than this many levels below a watched directory are not
+/// scanned, as in the Netdata systemd-journal plugin.
+pub(crate) const MAX_SCAN_DEPTH: usize = 10;
+
+/// Scan a directory recursively for journal files, as the Netdata
+/// systemd-journal plugin does: symlinked directories and journal files are
+/// followed, a directory reached twice (by its resolved path) is scanned once,
+/// and recursion stops [`MAX_SCAN_DEPTH`] levels down. A journal file reached
+/// by more than one route is listed once, as systemd keys files by their
+/// resolved path (see [`JournalScan`] for the route kept). An unreadable entry
+/// below `path`, such as a dangling symlink, is skipped.
 pub fn scan_journal_files(path: &str) -> Result<Vec<File>> {
-    let mut files = Vec::new();
+    Ok(scan_journal_tree(path)?.files)
+}
 
-    for entry in walkdir::WalkDir::new(path).follow_links(false) {
-        let entry = entry?;
-        let path = entry.path();
+/// The result of scanning one watched directory.
+pub(crate) struct JournalScan {
+    /// One entry per resolved journal file, under the first route found whose
+    /// last component is not a symlink, else the first route found. The file
+    /// name gives the file's source and status, so a file symlink with
+    /// another name must not stand for the file. No directory route can be
+    /// preferred reliably: a directory is walked once, by the first route
+    /// reaching it, and notify picks its own route for events.
+    pub(crate) files: Vec<File>,
+    /// The resolved path of every journal file found, with the route kept
+    /// for it (the entry of `files`).
+    pub(crate) resolved: std::collections::HashMap<PathBuf, File>,
+    /// Entries below the root that could not be read; files registered under
+    /// them earlier are not proven gone.
+    pub(crate) unreadable: Vec<PathBuf>,
+}
 
-        if path.is_file() {
-            if let Some(file) = File::from_path(path) {
-                files.push(file);
+pub(crate) fn scan_journal_tree(path: &str) -> Result<JournalScan> {
+    let mut routes: std::collections::HashMap<PathBuf, (bool, PathBuf)> =
+        std::collections::HashMap::new();
+    let mut unreadable = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    let walk = walkdir::WalkDir::new(path)
+        .follow_links(true)
+        .max_depth(MAX_SCAN_DEPTH + 1)
+        .into_iter()
+        .filter_entry(|entry| {
+            // A directory at the last depth is yielded but not descended, so
+            // it must not claim the visit a shallower route would scan
+            // (Netdata checks the depth before marking a directory visited).
+            !entry.file_type().is_dir()
+                || entry.depth() > MAX_SCAN_DEPTH
+                || std::fs::canonicalize(entry.path()).map_or(true, |real| visited.insert(real))
+        });
+
+    for entry in walk {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) if e.depth() > 0 => {
+                tracing::debug!("skipping unreadable journal path: {}", e);
+                if let Some(path) = e.path() {
+                    unreadable.push(path.to_path_buf());
+                }
+                continue;
             }
+            Err(e) => return Err(e.into()),
+        };
+        if !entry.file_type().is_file() || File::from_path(entry.path()).is_none() {
+            continue;
         }
+        let route = entry.path().to_path_buf();
+        let real = std::fs::canonicalize(&route).unwrap_or_else(|_| route.clone());
+        let file_symlink = entry.path_is_symlink();
+        routes
+            .entry(real)
+            .and_modify(|kept| {
+                if kept.0 && !file_symlink {
+                    *kept = (false, route.clone());
+                }
+            })
+            .or_insert((file_symlink, route));
     }
 
-    Ok(files)
+    let resolved: std::collections::HashMap<PathBuf, File> = routes
+        .into_iter()
+        .filter_map(|(real, (_, route))| Some((real, File::from_path(&route)?)))
+        .collect();
+    let mut files: Vec<File> = resolved.values().cloned().collect();
+    files.sort();
+    Ok(JournalScan {
+        files,
+        resolved,
+        unreadable,
+    })
 }

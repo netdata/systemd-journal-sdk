@@ -145,6 +145,11 @@ fn empty_eager_file_keeps_fresh_seed() {
     )
     .unwrap();
     log.close().unwrap();
+    assert_eq!(
+        realtime_bounds(&dir),
+        vec![(0, 0, 0)],
+        "the eager close must leave one zero-entry file"
+    );
 
     // The zero-entry file has no tail realtime, so the seed stays the floor.
     let mut log = Log::new(dir.path(), config).unwrap();
@@ -153,4 +158,63 @@ fn empty_eager_file_keeps_fresh_seed() {
 
     let tails: Vec<u64> = realtime_bounds(&dir).iter().map(|b| b.2).collect();
     assert_eq!(tails.iter().max(), Some(&(PAST + 1)));
+}
+
+/// A journald-rotated empty file copies the previous tail seqnum but has zero
+/// clocks. Chain startup keeps sequence identity from it but takes the clock
+/// floor from the newest file with entries, on a seqnum tie or when the empty
+/// file is newer. Paired with Go `TestChainClockComesFromFileWithEntries`.
+#[test]
+fn chain_clock_comes_from_file_with_entries() {
+    const REALTIME: u64 = 1_700_000_000_000_000;
+    let u64_at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    for bump in [0u64, 1] {
+        let dir = TempDir::new().unwrap();
+        let mut log = Log::new(
+            dir.path(),
+            test_config().with_fresh_realtime_seed_usec(PAST),
+        )
+        .unwrap();
+        write_at(&mut log, b"MESSAGE=tail", REALTIME);
+        log.close().unwrap();
+        let paths = journal_file_paths(&dir);
+        assert_eq!(paths.len(), 1);
+        let data = fs::read(&paths[0]).unwrap();
+        let tail_seqnum = u64_at(&data, 160);
+        let mut empty = data.clone();
+        empty[152..160].copy_from_slice(&0u64.to_le_bytes()); // n_entries
+        empty[160..168].copy_from_slice(&(tail_seqnum + bump).to_le_bytes());
+        for at in [168, 176, 184, 192, 200] {
+            empty[at..at + 8].copy_from_slice(&0u64.to_le_bytes());
+        }
+        empty[56..72].fill(0); // tail boot ID
+        let seqnum_id = uuid::Uuid::from_slice(&data[72..88]).unwrap();
+        let name = format!(
+            "system@{}-{:016x}-{:016x}.journal",
+            seqnum_id.as_simple(),
+            0,
+            0
+        );
+        fs::write(paths[0].with_file_name(name), &empty).unwrap();
+
+        let mut log = Log::new(
+            dir.path(),
+            test_config().with_fresh_realtime_seed_usec(PAST),
+        )
+        .unwrap();
+        write_at(&mut log, b"MESSAGE=below tail", REALTIME - 10);
+        log.close().unwrap();
+        let newest = journal_file_paths(&dir)
+            .iter()
+            .map(|path| fs::read(path).unwrap())
+            .filter(|b| u64_at(b, 152) > 0)
+            .map(|b| (u64_at(&b, 160), u64_at(&b, 192)))
+            .max()
+            .unwrap();
+        assert_eq!(
+            newest,
+            (tail_seqnum + bump + 1, REALTIME + 1),
+            "bump={bump}"
+        );
+    }
 }

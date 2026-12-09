@@ -14,7 +14,7 @@ use crate::{
 use journal_core::collections::{HashMap, HashSet};
 use journal_core::error::JournalError;
 use journal_core::file::{HashableObject, JournalFile, Mmap, offset_array::InlinedCursor};
-use journal_registry::File;
+use journal_registry::{File, FileIdentity};
 use std::collections::hash_map::Entry;
 use std::num::NonZeroU64;
 use tracing::{trace, warn};
@@ -174,7 +174,14 @@ impl FileIndexer {
         self.entry_offset_index = HashMap::default();
 
         let window_size = 32 * 1024 * 1024;
+        // Taken before and after opening: if the file was replaced in between,
+        // the opened file may be either one, so the index would carry the
+        // wrong identity until the registry processes the replacement.
+        let source = FileIdentity::of(file.as_path());
         let journal_file = JournalFile::<Mmap>::open(file, window_size)?;
+        if FileIdentity::differs(source.as_ref(), FileIdentity::of(file.as_path()).as_ref()) {
+            return Err(IndexError::FileReplaced);
+        }
 
         // NOTE: Capture the maximum valid entry offset at the start of
         // indexing.
@@ -241,6 +248,7 @@ impl FileIndexer {
 
         Ok(FileIndex::new(
             file.clone(),
+            source,
             indexed_at,
             was_online,
             histogram,

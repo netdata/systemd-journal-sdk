@@ -193,31 +193,30 @@ fn child_then_parent_both_orders_stay_live() {
 }
 
 #[test]
-fn failed_unwatch_changes_nothing_and_never_sticks() {
+fn unwatch_parent_after_watched_child_vanished_succeeds() {
     let mut f = Fixture::new();
     let (root, child) = (f.root(), f.machine_str(MACHINE_A));
     f.registry.watch_directory(&root).unwrap();
     f.registry.watch_directory(&child).unwrap();
 
-    // With the nested directory gone, its watch cannot be re-armed when the
-    // parent goes away, so unwatching the parent must fail without effect.
+    // A vanished watched directory is dropped, as systemd frees a deleted
+    // journal directory, so unwatching its parent succeeds.
     std::fs::remove_dir_all(f.machine(MACHINE_A)).unwrap();
     f.wait_forgotten(&active(&f, MACHINE_A));
-    assert!(f.registry.unwatch_directory(&root).is_err());
-    f.expect(&[&active(&f, MACHINE_B)]);
-    let created = f.create_and_wait(MACHINE_B, "user-1000.journal");
-
-    // Unwatching the vanished nested directory first resolves it.
-    f.registry.unwatch_directory(&child).unwrap();
-    f.expect(&[&active(&f, MACHINE_B), &created]);
     f.registry.unwatch_directory(&root).unwrap();
     f.expect(&[]);
 
-    // Nothing is stuck: both can be watched again.
+    // Nothing is stuck: both can be watched again. A stale "already watched"
+    // entry for the child would skip its scan, so its existing file shows the
+    // child was dropped.
     std::fs::create_dir(f.machine(MACHINE_A)).unwrap();
+    std::fs::write(active(&f, MACHINE_A), b"").unwrap();
     f.registry.watch_directory(&child).unwrap();
+    f.expect(&[&active(&f, MACHINE_A)]);
     f.registry.watch_directory(&root).unwrap();
-    f.expect(&[&active(&f, MACHINE_B), &created]);
+    f.expect(&[&active(&f, MACHINE_A), &active(&f, MACHINE_B)]);
+    let created = f.create_and_wait(MACHINE_A, "user-1000.journal");
+    f.expect(&[&active(&f, MACHINE_A), &active(&f, MACHINE_B), &created]);
 }
 
 #[test]
@@ -309,8 +308,15 @@ fn watch_handoff_keeps_indexed_time_ranges() {
         .find_files_in_range(Seconds(0), Seconds(u32::MAX))
         .unwrap()
         .remove(0);
-    f.registry
-        .update_time_range(&info.file, Seconds(100), Seconds(200), Seconds(300), false);
+    let source = f.registry.file_identity(&info.file);
+    f.registry.update_time_range(
+        &info.file,
+        source.as_ref(),
+        Seconds(100),
+        Seconds(200),
+        Seconds(300),
+        false,
+    );
 
     // The wider watch takes over and rescans the file's directory.
     f.registry.watch_directory(&f.root()).unwrap();

@@ -5,8 +5,11 @@
 package journal
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
+	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -102,8 +105,8 @@ func TestMaintainerD2ExplorerBackwardRealtimePropagatesEntryError(t *testing.T) 
 	query.StopWhenRowsFull = true
 	query.UseSourceRealtime = false
 	result, err := r.Explore(query)
-	if err == nil {
-		t.Fatalf("Explore returned nil error and %d rows; want damaged ENTRY read error", len(result.Rows))
+	if !errors.Is(err, syscall.EIO) {
+		t.Fatalf("Explore returned %v and %d rows; want the damaged ENTRY read error (EIO)", err, len(result.Rows))
 	}
 }
 
@@ -249,7 +252,9 @@ type pastEndReader struct {
 	next     func() (bool, error)
 	prev     func() (bool, error)
 	realtime func() (uint64, error)
-	close    func()
+	// seekRealtime seeks to a realtime location.
+	seekRealtime func(uint64) error
+	close        func()
 }
 
 func openPastEndReaders(t *testing.T, root, path string) map[string]pastEndReader {
@@ -263,6 +268,7 @@ func openPastEndReaders(t *testing.T, root, path string) map[string]pastEndReade
 		addMatch: func(m string) { r.AddMatch([]byte(m)) },
 		seek:     r.SeekCursor, next: r.Step, prev: r.StepBack,
 		realtime: r.GetRealtimeUsec, close: func() { _ = r.Close() },
+		seekRealtime: r.SeekRealtimeUsec,
 	}
 	dr, err := OpenDirectory(root)
 	if err != nil {
@@ -273,6 +279,7 @@ func openPastEndReaders(t *testing.T, root, path string) map[string]pastEndReade
 		seek:     func(c string) error { return dr.SeekCursorDirection(c, DirectionForward) },
 		next:     dr.Step, prev: dr.StepBack,
 		realtime: dr.GetRealtimeUsec, close: func() { _ = dr.Close() },
+		seekRealtime: dr.SeekRealtimeUsec,
 	}
 	j, err := SdJournalOpenDirectory(root, 0)
 	if err != nil {
@@ -289,8 +296,18 @@ func openPastEndReaders(t *testing.T, root, path string) map[string]pastEndReade
 		},
 		seek: func(c string) error { return SdJournalSeekCursor(j, c) },
 		next: move(SdJournalNext), prev: move(SdJournalPrevious),
-		realtime: func() (uint64, error) { return SdJournalGetRealtimeUsec(j) },
-		close:    func() { _ = j.Close() },
+		realtime:     func() (uint64, error) { return SdJournalGetRealtimeUsec(j) },
+		close:        func() { _ = j.Close() },
+		seekRealtime: func(usec uint64) error { return SdJournalSeekRealtimeUsec(j, usec) },
+	}
+	// Callers use one reader; the others are closed with the test. Each
+	// close runs once, whoever calls it first.
+	for name, reader := range readers {
+		var once sync.Once
+		closeReader := reader.close
+		reader.close = func() { once.Do(closeReader) }
+		readers[name] = reader
+		t.Cleanup(reader.close)
 	}
 	return readers
 }
@@ -372,5 +389,246 @@ func TestPastEndCursorSurvivesRefresh(t *testing.T) {
 	}
 	if got, err := r.GetRealtimeUsec(); got != 2 || err != nil {
 		t.Fatalf("realtime=%d,%v want 2", got, err)
+	}
+}
+
+// A match added after a past-end cursor seek keeps the seek location: next
+// returns nothing without appends, and previous after an append returns the
+// newest row visible at the seek.
+func TestPastEndCursorMatchAddedAfterSeekKeepsLocation(t *testing.T) {
+	for _, name := range []string{"file", "directory", "facade"} {
+		for _, appendFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/append=%v", name, appendFirst), func(t *testing.T) {
+				root := t.TempDir()
+				path := filepath.Join(root, "a.journal")
+				w := maintainerWriter(t, path, 1)
+				appendTaggedRow(t, w, 1, "x")
+				appendTaggedRow(t, w, 2, "x")
+				r := openPastEndReaders(t, root, path)[name]
+				defer r.close()
+				if err := r.seek(fmt.Sprintf("s=%s;i=3;t=3", maintainerSeqnumID.String())); err != nil {
+					t.Fatal(err)
+				}
+				r.addMatch("TAG=x")
+				if !appendFirst {
+					if ok, err := r.next(); ok || err != nil {
+						got, _ := r.realtime()
+						t.Fatalf("next=%v,%v (realtime %d); want false,nil", ok, err, got)
+					}
+					return
+				}
+				appendTaggedRow(t, w, 3, "x")
+				ok, err := r.prev()
+				got, rtErr := r.realtime()
+				if !ok || err != nil || rtErr != nil || got != 2 {
+					t.Fatalf("previous=%v,%v realtime=%d,%v; want true,nil 2", ok, err, got, rtErr)
+				}
+			})
+		}
+	}
+}
+
+// With a match, Refresh at a past-end location keeps it: the next step
+// returns the first appended row.
+func TestPastEndCursorFilteredSurvivesRefresh(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "a.journal")
+	w := maintainerWriter(t, path, 1)
+	appendTaggedRow(t, w, 1, "x")
+	r, err := OpenFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	r.AddMatch([]byte("TAG=x"))
+	if err := r.SeekCursor(fmt.Sprintf("s=%s;i=2;t=2", maintainerSeqnumID.String())); err != nil {
+		t.Fatal(err)
+	}
+	appendTaggedRow(t, w, 2, "x")
+	appendTaggedRow(t, w, 3, "x")
+	if _, err := r.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := r.Step(); !ok || err != nil {
+		t.Fatalf("step=%v,%v", ok, err)
+	}
+	if got, err := r.GetRealtimeUsec(); got != 2 || err != nil {
+		t.Fatalf("realtime=%d,%v want 2", got, err)
+	}
+}
+
+// failRefreshOnce fails the next header refresh, as a transient read error.
+type failRefreshOnce struct {
+	readerAccessor
+	fail bool
+}
+
+func (a *failRefreshOnce) refreshVisibleBounds() (journalHeader, bool, uint64, error) {
+	if a.fail {
+		a.fail = false
+		return journalHeader{}, false, 0, syscall.EIO
+	}
+	return a.readerAccessor.refreshVisibleBounds()
+}
+
+// A failed refresh after a past-end seek keeps the seek location, so the
+// retry returns the first appended row exactly once.
+func TestPastEndCursorRefreshFailureKeepsLocation(t *testing.T) {
+	for _, mode := range []ReaderAccessMode{ReaderAccessMmap, ReaderAccessReadAt} {
+		t.Run(fmt.Sprint(mode), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "a.journal")
+			w := maintainerWriter(t, path, 1)
+			maintainerAppend(t, w, 1, 1)
+			r, err := OpenFileWithOptions(path, DefaultReaderOptions().WithAccessMode(mode))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			if err := r.SeekCursor(fmt.Sprintf("s=%s;i=2;t=2", maintainerSeqnumID.String())); err != nil {
+				t.Fatal(err)
+			}
+			maintainerAppend(t, w, 2, 2)
+			maintainerAppend(t, w, 3, 3)
+			r.accessor = &failRefreshOnce{readerAccessor: r.accessor, fail: true}
+			if ok, err := r.Step(); ok || !errors.Is(err, syscall.EIO) {
+				t.Fatalf("injected step=%v,%v; want false,EIO", ok, err)
+			}
+			if _, err := r.Refresh(); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []uint64{2, 3} {
+				if ok, err := r.Step(); !ok || err != nil {
+					t.Fatalf("step=%v,%v; want row %d", ok, err, want)
+				}
+				if got, err := r.GetRealtimeUsec(); got != want || err != nil {
+					t.Fatalf("realtime=%d,%v want %d", got, err, want)
+				}
+			}
+		})
+	}
+}
+
+// previous after a realtime seek resolves against the current population,
+// so rows appended after the seek and at or before the seek time are returned.
+func TestRealtimeSeekPreviousSeesLiveAppends(t *testing.T) {
+	for _, name := range []string{"file", "directory", "facade"} {
+		for _, filtered := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/filtered=%v", name, filtered), func(t *testing.T) {
+				root := t.TempDir()
+				path := filepath.Join(root, "a.journal")
+				w := maintainerWriter(t, path, 1)
+				appendTaggedRow(t, w, 1, "x")
+				appendTaggedRow(t, w, 2, "x")
+				readers := openPastEndReaders(t, root, path)
+				r := readers[name]
+				for other, reader := range readers {
+					if other != name {
+						reader.close()
+					}
+				}
+				defer r.close()
+				if filtered {
+					r.addMatch("TAG=x")
+				}
+				if err := r.seekRealtime(100); err != nil {
+					t.Fatal(err)
+				}
+				appendTaggedRow(t, w, 3, "x")
+				ok, err := r.prev()
+				got, rtErr := r.realtime()
+				if !ok || err != nil || rtErr != nil || got != 3 {
+					t.Fatalf("previous=%v,%v realtime=%d,%v; want true,nil 3", ok, err, got, rtErr)
+				}
+			})
+		}
+	}
+}
+
+type countRefreshAccessor struct {
+	readerAccessor
+	refreshes int
+}
+
+func (a *countRefreshAccessor) refreshVisibleBounds() (journalHeader, bool, uint64, error) {
+	a.refreshes++
+	return a.readerAccessor.refreshVisibleBounds()
+}
+
+// At end-of-data, an unchanged header skips the full refresh; an append runs it.
+func TestEOFStepSkipsRefreshWhenHeaderUnchanged(t *testing.T) {
+	for _, mode := range []ReaderAccessMode{ReaderAccessMmap, ReaderAccessReadAt} {
+		t.Run(fmt.Sprint(mode), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "a.journal")
+			w := maintainerWriter(t, path, 1)
+			maintainerAppend(t, w, 1, 1)
+			r, err := OpenFileWithOptions(path, DefaultReaderOptions().WithAccessMode(mode))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			if ok, err := r.Step(); !ok || err != nil {
+				t.Fatalf("first=%v,%v", ok, err)
+			}
+			counter := &countRefreshAccessor{readerAccessor: r.accessor}
+			r.accessor = counter
+			for i := 0; i < 3; i++ {
+				if ok, err := r.Step(); ok || err != nil {
+					t.Fatalf("eof step=%v,%v", ok, err)
+				}
+			}
+			if counter.refreshes != 0 {
+				t.Fatalf("unchanged EOF steps ran %d full refreshes; want 0", counter.refreshes)
+			}
+			maintainerAppend(t, w, 2, 2)
+			if ok, err := r.Step(); !ok || err != nil {
+				t.Fatalf("append step=%v,%v", ok, err)
+			}
+			if counter.refreshes == 0 {
+				t.Fatal("append was returned without a refresh")
+			}
+		})
+	}
+}
+
+// After a sequential directory read reaches end-of-data, appends to several
+// files are returned in time order, as libsystemd merges every file.
+func TestSequentialDirectoryAppendsAfterEOFMerge(t *testing.T) {
+	dir := t.TempDir()
+	wa := maintainerWriter(t, filepath.Join(dir, "a.journal"), 1)
+	wb := maintainerWriter(t, filepath.Join(dir, "b.journal"), 4)
+	for i := uint64(1); i <= 3; i++ {
+		maintainerAppend(t, wa, i, i)
+	}
+	for i := uint64(4); i <= 5; i++ {
+		maintainerAppend(t, wb, i, i)
+	}
+	r, err := OpenDirectory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if !r.nonOverlapping {
+		t.Fatal("fixture files overlap; the sequential path is not exercised")
+	}
+	for i := uint64(1); i <= 5; i++ {
+		if ok, err := r.Step(); err != nil || !ok {
+			t.Fatalf("initial Step(%d) = %v, %v", i, ok, err)
+		}
+	}
+	if ok, err := r.Step(); err != nil || ok {
+		t.Fatalf("initial EOF Step = %v, %v; want false, nil", ok, err)
+	}
+	maintainerAppend(t, wb, 6, 6)
+	maintainerAppend(t, wa, 7, 7)
+	for _, want := range []uint64{6, 7} {
+		if ok, err := r.Step(); err != nil || !ok {
+			t.Fatalf("Step = %v, %v; want row %d", ok, err, want)
+		}
+		if got, err := r.GetRealtimeUsec(); err != nil || got != want {
+			t.Fatalf("realtime = %d, %v; want %d", got, err, want)
+		}
+	}
+	if ok, err := r.Step(); err != nil || ok {
+		t.Fatalf("final EOF Step = %v, %v; want false, nil", ok, err)
 	}
 }

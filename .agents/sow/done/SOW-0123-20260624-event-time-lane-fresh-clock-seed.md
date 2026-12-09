@@ -473,6 +473,9 @@ keeps past, increasing event times verbatim); defaults and restart behavior are 
 
 - 2026-12-02: an empty eager tail file overrode the fresh realtime seed in Go
   (PR #16 review); fixed. See `## Regression - 2026-12-02`.
+- 2026-12-04: chain startup took clocks from an empty file that carries the
+  copied tail seqnum (PR #16 and #30 follow-ups); fixed in SOW-0184. See
+  `## Regression - 2026-12-04`.
 
 ## Regression - 2026-12-02
 
@@ -517,3 +520,55 @@ SOW's rule inside `setTailClock`: a zero tail realtime (no tail entry) never
 replaces the fresh realtime seed. Rust `initial_log_clock` keeps the seed
 fallback. `TestFreshSeedSurvivesEmptyEagerFile` and
 `empty_eager_file_keeps_fresh_seed` pass on the merged code.
+
+## Regression - 2026-12-04
+
+### What Broke
+
+Follow-up review found that chain startup elected the newest file by tail
+seqnum and took its clocks even when it had no entries. systemd copies the
+previous tail seqnum into a new, empty file whose clocks are zero, so Go (no
+tie-break on equal seqnums) and Rust (when the empty file was newer) could
+lose the realtime and boot-clock floor. The fresh-seed tests also did not
+assert that the eager close leaves an empty file. The "tail" wording in this
+SOW's Execution Log and Validation, `docs/Options-Reference.md`, the API
+pages and `product-scope.md` did not say which file supplies it.
+
+### Why Validation Missed It
+
+The tests built chains with the writer, which never leaves an empty file
+with a copied seqnum next to a populated one.
+
+### Fix
+
+Implemented in SOW-0184: sequence identity still counts every file; clocks
+come from the newest file with entries, tie-broken by head realtime in both
+languages (Go `scanChainState`, Rust `tail_state`). A zero or out-of-range
+tail realtime in that file is no floor, and the seed (Rust: else wall-clock
+time) applies; older files are not consulted, because the boot ID and
+monotonic floor come from the same file (SOW-0184 decision 8A). The
+Execution Log above is left as written; this note supersedes its "tail"
+wording.
+
+### Validation
+
+Go `TestChainClockComesFromFileWithEntries` fails without the fix on both a
+seqnum tie and a newer empty file; Rust `chain_clock_comes_from_file_with_entries`
+fails without it on the newer empty file (Rust already tie-broke). Both fresh-seed
+tests now assert the empty file. Log-writer suites pass.
+
+- Same-failure scan: the only other chain-state scan per language is the
+  sequence-identity scan, which must keep counting empty files; both
+  languages read tail state through one helper each (Go `scanChainState`,
+  Rust `tail_state_of`).
+- Sensitive data: none.
+- Artifacts: `docs/Go-API.md`, `docs/Rust-API.md`,
+  `docs/Options-Reference.md` and `.agents/sow/specs/product-scope.md` state
+  the clock source and the out-of-range rule; no skill or `AGENTS.md`
+  change.
+
+### Lifecycle
+
+Reopened for this regression and completed again in the same change
+(SOW-0184, PR #31); the fix shipped with it, so the SOW stays completed in
+`done/`.

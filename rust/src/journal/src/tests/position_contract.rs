@@ -3,6 +3,7 @@
 //! readers, with and without an installed match.
 
 use super::*;
+use journal_core::file::{EntryField, EntryWriteOptions};
 
 trait PositionCursor {
     fn step(&mut self) -> bool;
@@ -14,6 +15,7 @@ trait PositionCursor {
     fn add_match(&mut self, data: &[u8]);
     fn cursor(&self) -> String;
     fn seek_cursor_forward(&mut self, cursor: &str);
+    fn seek_realtime(&mut self, usec: u64);
 }
 
 impl PositionCursor for FileReader {
@@ -44,6 +46,9 @@ impl PositionCursor for FileReader {
     fn seek_cursor_forward(&mut self, cursor: &str) {
         self.seek_cursor_direction(cursor, Direction::Forward)
             .expect("seek cursor")
+    }
+    fn seek_realtime(&mut self, usec: u64) {
+        FileReader::seek_realtime(self, usec)
     }
 }
 
@@ -76,6 +81,9 @@ impl PositionCursor for DirectoryReader {
         self.seek_cursor_direction(cursor, Direction::Forward)
             .expect("seek cursor")
     }
+    fn seek_realtime(&mut self, usec: u64) {
+        DirectoryReader::seek_realtime(self, usec)
+    }
 }
 
 impl PositionCursor for SdJournal {
@@ -106,6 +114,9 @@ impl PositionCursor for SdJournal {
     fn seek_cursor_forward(&mut self, cursor: &str) {
         self.seek_cursor_direction(cursor, Direction::Forward)
             .expect("seek cursor")
+    }
+    fn seek_realtime(&mut self, usec: u64) {
+        self.seek_realtime_usec(usec)
     }
 }
 
@@ -425,12 +436,27 @@ fn sequential_directory_polls_earlier_file_after_eof() {
             assert_eq!(reader.get_realtime_usec().unwrap(), usec);
         }
         assert!(!reader.next().unwrap(), "compact={compact}: eof");
-        a.append(6, None);
+        // Seqnum 6 continues the shared sequence; a's writer would reuse 4.
+        a.writer
+            .add_entry_fields_with_options(
+                &mut a.file,
+                [EntryField::Raw(b"MESSAGE=row6")],
+                6,
+                6,
+                EntryWriteOptions::default().seqnum(6),
+            )
+            .expect("append");
+        a.file.sync().expect("sync");
         assert!(
             reader.next().unwrap(),
             "compact={compact}: append to earlier file"
         );
         assert_eq!(reader.get_realtime_usec().unwrap(), 6, "compact={compact}");
+        assert!(
+            reader.get_cursor().unwrap().contains(";i=6;"),
+            "compact={compact}: {}",
+            reader.get_cursor().unwrap()
+        );
         assert!(
             !reader.next().unwrap(),
             "compact={compact}: eof after append"
@@ -558,4 +584,154 @@ fn match_added_after_past_end_seek_applies_to_previous() {
         }
     }
     assert!(failures.is_empty(), "{failures:?}");
+}
+
+fn past_end_reader(directory: bool, path: &Path) -> Box<dyn PositionCursor> {
+    if directory {
+        Box::new(DirectoryReader::open(path.parent().unwrap()).expect("open"))
+    } else {
+        Box::new(FileReader::open(path).expect("open"))
+    }
+}
+
+/// A match added after a past-end cursor seek keeps the seek location: next
+/// returns nothing without appends, and previous after an append returns the
+/// newest row visible at the seek.
+#[test]
+fn match_added_after_past_end_seek_keeps_location() {
+    let mut failures = Vec::new();
+    for directory in [false, true] {
+        for append_first in [false, true] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let path = dir.path().join("journal/system.journal");
+            let mut live = LiveJournal::create(&path, false, 3);
+            live.append(1, Some(b"X=x"));
+            live.append(2, Some(b"X=x"));
+            let mut reader = past_end_reader(directory, &path);
+            assert!(reader.step());
+            assert!(reader.step());
+            let cursor = reader.cursor().replace(";i=2;", ";i=3;");
+            reader.seek_cursor_forward(&cursor);
+            reader.add_match(b"X=x");
+            let (got, want) = if append_first {
+                live.append(3, Some(b"X=x"));
+                (reader.step_back().then(|| reader.realtime()), Some(2))
+            } else {
+                (reader.step().then(|| reader.realtime()), None)
+            };
+            if got != want {
+                failures.push(format!(
+                    "directory={directory} append={append_first}: got {got:?}, want {want:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// A filter installed before a past-end seek does not limit a later match:
+/// previous resolves against every row before the seek.
+#[test]
+fn match_before_past_end_seek_does_not_limit_later_match() {
+    let mut failures = Vec::new();
+    for directory in [false, true] {
+        for first in [b"X=a".as_slice(), b"X=none".as_slice()] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let path = dir.path().join("journal/system.journal");
+            let mut live = LiveJournal::create(&path, false, 3);
+            live.append(1, Some(b"X=a"));
+            live.append(2, Some(b"X=b"));
+            let mut reader = past_end_reader(directory, &path);
+            assert!(reader.step());
+            assert!(reader.step());
+            let cursor = reader.cursor().replace(";i=2;", ";i=3;");
+            reader.add_match(first);
+            reader.seek_cursor_forward(&cursor);
+            reader.add_match(b"X=b");
+            let got = reader.step_back().then(|| reader.realtime());
+            if got != Some(2) {
+                failures.push(format!(
+                    "directory={directory} first={}: previous={got:?}, want Some(2)",
+                    String::from_utf8_lossy(first)
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// previous after a realtime seek resolves against the current population,
+/// so rows appended after the seek and at or before the seek time are returned.
+#[test]
+fn realtime_seek_previous_sees_live_appends() {
+    let mut failures = Vec::new();
+    for directory in [false, true] {
+        for filtered in [false, true] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let path = dir.path().join("journal/system.journal");
+            let mut live = LiveJournal::create(&path, false, 3);
+            live.append(1, Some(b"X=x"));
+            live.append(2, Some(b"X=x"));
+            let mut reader = past_end_reader(directory, &path);
+            if filtered {
+                reader.add_match(b"X=x");
+            }
+            reader.seek_realtime(100);
+            live.append(3, Some(b"X=x"));
+            let got = reader.step_back().then(|| reader.realtime());
+            if got != Some(3) {
+                failures.push(format!(
+                    "directory={directory} filtered={filtered}: previous={got:?}, want Some(3)"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// After a sequential directory read reaches end-of-data, appends to several
+/// files are returned in time order, as libsystemd merges every file.
+#[test]
+fn sequential_directory_appends_after_eof_merge() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let open = |name: &str, first_seqnum: u64| {
+        let repo = RepoFile::from_path(&dir.path().join(name)).expect("journal path");
+        let mut file = JournalFile::<MmapMut>::create(
+            &repo,
+            JournalFileOptions::new(test_uuid(1), test_uuid(2), test_uuid(3)),
+        )
+        .expect("create journal");
+        let writer = JournalWriter::new(&mut file, first_seqnum, test_uuid(4)).expect("writer");
+        LiveJournal { file, writer }
+    };
+    let mut a = open("a.journal", 1);
+    let mut b = open("b.journal", 4);
+    for usec in 1..=3 {
+        a.append(usec, None);
+    }
+    for usec in 4..=5 {
+        b.append(usec, None);
+    }
+    let mut reader = DirectoryReader::open(dir.path()).expect("open directory");
+    assert!(reader.non_overlapping);
+    for usec in 1..=5 {
+        assert!(reader.next().unwrap(), "row {usec}");
+    }
+    assert!(!reader.next().unwrap(), "eof");
+    b.append(6, None);
+    a.writer
+        .add_entry_fields_with_options(
+            &mut a.file,
+            [EntryField::Raw(b"MESSAGE=row7")],
+            7,
+            7,
+            EntryWriteOptions::default().seqnum(7),
+        )
+        .expect("append");
+    a.file.sync().expect("sync");
+    for want in [6, 7] {
+        assert!(reader.next().unwrap(), "row {want}");
+        assert_eq!(reader.get_realtime_usec().unwrap(), want);
+    }
+    assert!(!reader.next().unwrap(), "eof after appends");
 }

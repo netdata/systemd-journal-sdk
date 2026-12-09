@@ -256,3 +256,134 @@ fn corrupt_compressed_data(path: &Path, lz4: bool) {
     }
     panic!("no compressed DATA object");
 }
+
+/// An ENTRY_ARRAY link that starts inside the current array makes two arrays
+/// share storage; the walk rejects it instead of collecting the shared bytes
+/// as entry offsets (systemd requires every link to move forward).
+#[test]
+fn entry_array_link_inside_current_array_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = journal_path(dir.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    {
+        let repo_file = RepoFile::from_path(&path).expect("journal path");
+        let mut file = JournalFile::<MmapMut>::create(
+            &repo_file,
+            JournalFileOptions::new(test_uuid(1), test_uuid(2), test_uuid(3)),
+        )
+        .expect("create journal");
+        let mut writer = JournalWriter::new(&mut file, 1, test_uuid(4)).expect("writer");
+        for i in 0..6u64 {
+            let message = format!("MESSAGE={i}");
+            writer
+                .add_entry(
+                    &mut file,
+                    &[message.as_bytes()],
+                    1_700_000_000_000_000 + i,
+                    i + 1,
+                )
+                .expect("write entry");
+        }
+        file.sync().expect("sync");
+    }
+    let mut bytes = std::fs::read(&path).unwrap();
+    let u64_at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    let head = usize::try_from(u64_at(&bytes, 176)).unwrap(); // entry_array_offset
+    let capacity = (u64_at(&bytes, head + 8) - 24) / 8;
+    assert!(capacity >= 4, "head array capacity {capacity}");
+    // A fake one-item ENTRY_ARRAY over the head array's last two items.
+    let fake = head + 24 + 8 * (usize::try_from(capacity).unwrap() - 2);
+    bytes[head + 16..head + 24].copy_from_slice(&u64::try_from(fake).unwrap().to_le_bytes());
+    bytes[fake..fake + 8].copy_from_slice(&[6, 0, 0, 0, 0, 0, 0, 0]);
+    bytes[fake + 8..fake + 16].copy_from_slice(&32u64.to_le_bytes());
+    // The header count ends the walk inside the fake array.
+    bytes[152..160].copy_from_slice(&(capacity + 1).to_le_bytes()); // n_entries
+    bytes[16] = 1; // state = ONLINE
+    std::fs::write(&path, bytes).unwrap();
+
+    let repo_file = RepoFile::from_path(&path).expect("journal path");
+    let file = JournalFile::<Mmap>::open(&repo_file, 4096).expect("open");
+    let mut offsets = Vec::new();
+    let result = file.entry_offsets(&mut offsets);
+    assert!(
+        matches!(result, Err(JournalError::InvalidOffsetArrayOffset)),
+        "{result:?} after collecting {} offsets: {offsets:?}",
+        offsets.len()
+    );
+}
+
+/// An acyclic backward ENTRY_ARRAY link stays readable (SOW-0159), but one
+/// whose target extends over the current array shares its storage and is
+/// rejected (PR #31 review).
+#[test]
+fn backward_entry_array_link_over_current_array_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = journal_path(dir.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let marker = format!("MESSAGE={}", "m".repeat(64));
+    {
+        let repo_file = RepoFile::from_path(&path).expect("journal path");
+        let mut file = JournalFile::<MmapMut>::create(
+            &repo_file,
+            JournalFileOptions::new(test_uuid(1), test_uuid(2), test_uuid(3)),
+        )
+        .expect("create journal");
+        let mut writer = JournalWriter::new(&mut file, 1, test_uuid(4)).expect("writer");
+        for i in 0..6u64 {
+            let message = if i == 0 {
+                marker.clone()
+            } else {
+                format!("MESSAGE={i}")
+            };
+            writer
+                .add_entry(
+                    &mut file,
+                    &[message.as_bytes()],
+                    1_700_000_000_000_000 + i,
+                    i + 1,
+                )
+                .expect("write entry");
+        }
+        file.sync().expect("sync");
+    }
+    let mut bytes = std::fs::read(&path).unwrap();
+    let u64_at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    let mut last = usize::try_from(u64_at(&bytes, 176)).unwrap(); // entry_array_offset
+    let mut before_last = 0;
+    while u64_at(&bytes, last + 16) != 0 {
+        before_last += (u64_at(&bytes, last + 8) - 24) / 8;
+        last = usize::try_from(u64_at(&bytes, last + 16)).unwrap();
+    }
+    // Shrink the last array to its used slots, so the walk leaves it through
+    // its link instead of reading an empty slot.
+    let used = u64_at(&bytes, 152) - before_last;
+    bytes[last + 8..last + 16].copy_from_slice(&(24 + 8 * used).to_le_bytes());
+    // A fake ENTRY_ARRAY inside the marker DATA payload, sized to reach past
+    // the last real array.
+    let payload = bytes
+        .windows(marker.len())
+        .position(|window| window == marker.as_bytes())
+        .unwrap();
+    let fake = (payload + 7) & !7;
+    assert!(fake + 24 <= payload + marker.len() && fake < last);
+    let size = u64::try_from(last - fake + 32).unwrap();
+    bytes[fake..fake + 8].copy_from_slice(&[6, 0, 0, 0, 0, 0, 0, 0]);
+    bytes[fake + 8..fake + 16].copy_from_slice(&size.to_le_bytes());
+    bytes[fake + 16..fake + 24].fill(0);
+    bytes[last + 16..last + 24].copy_from_slice(&u64::try_from(fake).unwrap().to_le_bytes());
+    // One more entry than the real arrays hold, so the walk follows the link.
+    let n_entries = u64_at(&bytes, 152);
+    bytes[152..160].copy_from_slice(&(n_entries + 1).to_le_bytes());
+    bytes[16] = 1; // state = ONLINE
+    std::fs::write(&path, bytes).unwrap();
+
+    let repo_file = RepoFile::from_path(&path).expect("journal path");
+    let file = JournalFile::<Mmap>::open(&repo_file, 4096).expect("open");
+    let mut offsets = Vec::new();
+    let result = file.entry_offsets(&mut offsets);
+    assert!(
+        matches!(result, Err(JournalError::InvalidOffsetArrayOffset)),
+        "{result:?} after collecting {} offsets",
+        offsets.len()
+    );
+}

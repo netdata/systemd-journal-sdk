@@ -234,14 +234,8 @@ func (r *Reader) validateRecoveredSuffix() error {
 		}
 		missing = missing || available < wanted
 		remaining -= wanted
-		if remaining > 0 && header.nextArrayOffset != 0 {
-			if header.nextArrayOffset <= highest {
-				if err := rejectArrayRevisit(r, r.header.entryArrayOffset, offset, header.nextArrayOffset, errCorruptObject); err != nil {
-					return err
-				}
-			} else {
-				highest = header.nextArrayOffset
-			}
+		if highest, err = followArrayLink(r, r.header.entryArrayOffset, offset, header, highest, remaining); err != nil {
+			return err
 		}
 		offset = header.nextArrayOffset
 	}
@@ -326,14 +320,8 @@ func (r *Reader) visitRecoveredDataEntryOffsets(header dataHeader, visit func(ui
 			return nil
 		}
 		remaining -= used
-		if remaining > 0 && array.nextArrayOffset != 0 {
-			if array.nextArrayOffset <= highest {
-				if err := rejectArrayRevisit(r, header.entryArrayOffset, offset, array.nextArrayOffset, errCorruptObject); err != nil {
-					return err
-				}
-			} else {
-				highest = array.nextArrayOffset
-			}
+		if highest, err = followArrayLink(r, header.entryArrayOffset, offset, array, highest, remaining); err != nil {
+			return err
 		}
 		offset = array.nextArrayOffset
 	}
