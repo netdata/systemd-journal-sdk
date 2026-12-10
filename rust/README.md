@@ -11,7 +11,7 @@ alias if existing code should import it as `journal`:
 
 ```toml
 [dependencies]
-journal = { package = "systemd-journal-sdk", version = "0.10.0" }
+journal = { package = "systemd-journal-sdk", version = "0.11.0" }
 ```
 
 The workspace also publishes project-prefixed lower-level packages for
@@ -572,6 +572,42 @@ for API examples, caller exclusion, borrowed payloads and recovery costs. Failur
 after a possible file or publication-state mutation prevent further mutation and
 preserve uncertain files during cleanup. Validation and capacity failures known
 to precede mutation leave the writer reusable.
+
+Upgrading from Rust `0.10.x`: `0.11.0` makes the following source-breaking
+changes. None of the affected types is `#[non_exhaustive]`, so exhaustive enum
+matches and struct literals must handle them:
+
+- `JournalError` gains `CyclicObjectChain` (a detected cycle in a traversed
+  hash, FIELD DATA or ENTRY-array chain), `TimestampOutOfRange` (returned before
+  mutation for entry timestamps systemd would refuse) and `JournalFileFull`
+  (returned before mutation when an entry could take the file past the
+  `2^32 - 8 MiB` append ceiling; writers keep an 8 MiB growth step below 4 GiB).
+- `IndexError` gains `FileReplaced`, returned when the journal file is replaced
+  while it is being indexed.
+- The writer `Config` gains the public field `fresh_realtime_seed_usec`;
+  `Config::new` leaves it `None`.
+- `DirectoryReader::list_boots` and `SdJournal::list_boots` return
+  `Result<Vec<BootInfo>>` instead of `Vec<BootInfo>`.
+- The lower-level `JournalObject::EXPECTED_TYPE` hint has a default, so existing
+  custom object implementations can omit it.
+
+`0.11.0` also changes behavior:
+
+- `JournalFile::open_for_append` refuses, before any mutation, targets that
+  systemd's writer refuses: archived and sealed files, unknown header layouts,
+  and files whose tail timestamps or size systemd would not continue. `Log`
+  sets such an active file aside and continues the sequence in a new file, as
+  systemd does. With root retention it archives the file instead, and it
+  reports an error without touching a file whose header every open refuses.
+  `open_for_archive` still opens refused append targets to close or archive.
+- Ordinary readers recover the intact entry prefix by default when an
+  interrupted append leaves the tail unavailable; see
+  [Reader APIs](../docs/Reader-APIs.md).
+- The `journal-engine` persisted index cache is generation 6 (generation 3 in
+  `0.10.0`). Older entries miss, so valid files rebuild once on demand after
+  upgrade. Encountered required native-chain or posting failures now fail
+  indexing; existing value-tolerance policies remain. Cache-hit behavior and
+  consumer namespaces are unchanged.
 
 Upgrading from Rust `0.9.x`: `0.10.0` adds the public `Config.root_retention`
 field and the `LogLifecycleEvent::Archived` and `WriterError::RootRetention`

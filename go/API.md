@@ -120,7 +120,7 @@ evidence. It is not a production reader mode. If `ReaderAccessAuto` selects
 read-at in production, treat that as a deployment issue to investigate and
 benchmark before accepting. `ReaderBoundsLive` can observe active-file growth.
 `ReaderBoundsSnapshot` caps visibility at the original byte extent; it does not
-freeze a logical population. In unreleased source builds, a new exact-filter
+freeze a logical population. Since `v0.11.0`, a new exact-filter
 builder can see publications inside that original, preallocated extent.
 Installed healthy filters retain their captured DATA posting populations in
 either bounds mode. Flush and rebuild to include new matches; flushing rewinds

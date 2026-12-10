@@ -83,7 +83,7 @@ dependency alias:
 
 ```toml
 [dependencies]
-journal = { package = "systemd-journal-sdk", version = "0.10.0" }
+journal = { package = "systemd-journal-sdk", version = "0.11.0" }
 ```
 
 Advanced Rust consumers that need lower-level building blocks can also depend
@@ -100,13 +100,24 @@ on the project-prefixed internal packages:
 
 ## Go Package
 
-Install the Go module at `v0.10.0`:
+Install the Go module at `v0.11.0`:
 
 ```sh
-go get github.com/netdata/systemd-journal-sdk/go@v0.10.0
+go get github.com/netdata/systemd-journal-sdk/go@v0.11.0
 ```
 
-Go `v0.10.0` adds opt-in dedicated root history retention
+Release `0.11.0` (Go and Rust) hardens readers and writers against damaged and
+interrupted files: readers recover the intact entry prefix and report tail
+loss, detect object chain cycles, and decode complete Zstandard streams;
+writers refuse append targets and timestamps systemd would refuse. It adds boot
+listing, export and JSON entry encoders, Forward Secure Sealing
+verification-key parsing and directional cursor seeks, plus observed-time
+paging for the Netdata logs function. Rust also fixes registry and index-cache
+handling of relative, replaced and retargeted journal files. Upgrade notes are
+in [the Go API guide](docs/Go-API.md) and [the Rust API
+guide](docs/Rust-API.md).
+
+Go `v0.10.0` added opt-in dedicated root history retention
 (`LogConfig.RootRetention`); see [the Go API guide](docs/Go-API.md).
 
 Go `v0.9.0` added bounded `IndexedSnapshot` traversal and strict offline index

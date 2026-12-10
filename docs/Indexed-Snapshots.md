@@ -131,7 +131,7 @@ Resources are released on drop.
 
 ## Integrity Before Recovery
 
-Unreleased ordinary readers recover an observed intact prefix by default and
+Since `0.11.0`, ordinary readers recover an observed intact prefix by default and
 report tail loss separately from normal EOF. That policy also applies to
 ordinary readers with snapshot bounds. `IndexedSnapshot` capture retains strict
 validation and does not adopt the ordinary-reader recovery policy. See

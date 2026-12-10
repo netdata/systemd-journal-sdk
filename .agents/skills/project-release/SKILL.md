@@ -53,10 +53,15 @@ for the user on anything it does not cover.
    exhaustive public structs/enums as well as Go source compatibility. Follow
    the compiler-minimum contract in `AGENTS.md`: never raise SDK minimums above
    Netdata's consuming-module declarations.
-3. Complete local validation, review and scanner disposition under the active
+3. Run the guide's **Netdata consumer check** against the release source.
+   Netdata's `go.d` plugin and `netflow-plugin` are the production consumers,
+   and public SDK enums and config structs are deliberately exhaustive (user
+   decision 2026-12-10), so additions break their build on purpose. Every
+   break must match an upgrade note; record the Netdata changes it requires.
+4. Complete local validation, review and scanner disposition under the active
    SOW. Complete the preparation SOW in the release PR and merge it before
    publication. Track actual publication in its own execution SOW.
-4. Record the version and the full 40-character lowercase source SHA that
+5. Record the version and the full 40-character lowercase source SHA that
    contains the prepared release and is reachable from canonical `master`.
    Keep these inputs fixed through publication, tagging and recovery.
 
@@ -115,7 +120,10 @@ for the user on anything it does not cover.
    archive sources and a fresh exact-version Go consumer. It does not mutate
    tags. Go distribution uses the `go/vVERSION` module tag; there is no
    separate crates.io-style Go upload.
-4. Close publication only after Rust CI, paired tags and Go verification all
+4. Repeat the Netdata consumer check against the published versions. The
+   Netdata update PR follows it and is the step that makes the release
+   production; open it only on the user's go-ahead.
+5. Close publication only after Rust CI, paired tags and Go verification all
    succeed. Completing the automation or preparation PR alone does not prove
    that a version is published.
 

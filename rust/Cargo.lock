@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "adapter"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -333,7 +333,7 @@ dependencies = [
 
 [[package]]
 name = "corpus_digest"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -345,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "corpus_experiment"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "corpus_regenerate"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "dataset_ingester"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -515,7 +515,7 @@ dependencies = [
 
 [[package]]
 name = "error"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "static_assertions",
  "thiserror",
@@ -1039,7 +1039,7 @@ dependencies = [
 
 [[package]]
 name = "journal_file"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "error",
  "hashers",
@@ -1056,7 +1056,7 @@ dependencies = [
 
 [[package]]
 name = "journal_reader_ffi"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "cbindgen",
  "error",
@@ -1067,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "journalctl"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "cc",
@@ -1148,7 +1148,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "livewriter"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1272,7 +1272,7 @@ dependencies = [
 
 [[package]]
 name = "netdata_function_wrapper"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1586,7 +1586,7 @@ dependencies = [
 
 [[package]]
 name = "reader_core_bench"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1773,7 +1773,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sigbus"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "error",
  "libc",
@@ -1859,7 +1859,7 @@ dependencies = [
 
 [[package]]
 name = "systemd-journal-sdk"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "chrono",
  "hex",
@@ -1881,7 +1881,7 @@ dependencies = [
 
 [[package]]
 name = "systemd-journal-sdk-common"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "allocative",
  "libc",
@@ -1892,7 +1892,7 @@ dependencies = [
 
 [[package]]
 name = "systemd-journal-sdk-core"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "allocative",
  "hex",
@@ -1922,7 +1922,7 @@ dependencies = [
 
 [[package]]
 name = "systemd-journal-sdk-engine"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "allocative",
  "chrono",
@@ -1949,7 +1949,7 @@ dependencies = [
 
 [[package]]
 name = "systemd-journal-sdk-host"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "libc",
  "systemd-journal-sdk-common",
@@ -1960,7 +1960,7 @@ dependencies = [
 
 [[package]]
 name = "systemd-journal-sdk-index"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "allocative",
  "regex",
@@ -1978,7 +1978,7 @@ dependencies = [
 
 [[package]]
 name = "systemd-journal-sdk-log-writer"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "itoa",
  "serde",
@@ -1994,7 +1994,7 @@ dependencies = [
 
 [[package]]
 name = "systemd-journal-sdk-registry"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "allocative",
  "notify",
@@ -2353,7 +2353,7 @@ checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
 name = "window_manager"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "error",
  "memmap2",
@@ -2594,7 +2594,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "writer_core_bench"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "clap",

@@ -58,6 +58,9 @@ once. Tag pushes use each maintainer's existing GitHub access. See GitHub's
   installation examples together.
 - Include migration notes for any Rust source compatibility changes, including
   additions to exhaustive public enums.
+- Run the [Netdata consumer check](#check-netdatas-sdk-consumers) against the
+  release source and record the result and every Netdata change it requires in
+  the preparation SOW.
 - Complete preparation validation and its SOW in the release PR. Merge that
   PR before publishing. Track actual publication in its own execution SOW.
 - Copy the full 40-character lowercase hash of the merged release source.
@@ -145,6 +148,35 @@ repository tags performs this step using their normal GitHub access.
    under `.local/`. Its module/compiler declarations come from the selected
    release commit, so the verification also works when master has advanced.
    The helper verifies tags and consumption; maintainers perform the tag push.
+
+5. Repeat the [Netdata consumer check](#check-netdatas-sdk-consumers) against
+   the published versions before opening the Netdata update PR. That PR makes
+   the release production.
+
+## Check Netdata's SDK consumers
+
+Netdata's `go.d` plugin (Go module `src/go`) and `netflow-plugin` (Rust
+workspace `src/crates`) consume this SDK. Public SDK enums and config structs
+are deliberately exhaustive, so an SDK addition can break Netdata's build; the
+check finds every such break before Netdata upgrades.
+
+1. Export a current Netdata `master` (`git archive master src/go src/crates`)
+   into `.local/netdata-compat/` and work only on that copy.
+2. Go, in `src/go`: before publication run
+   `go mod edit -replace github.com/netdata/systemd-journal-sdk/go=<this checkout>/go`;
+   after publication run `go get github.com/netdata/systemd-journal-sdk/go@vX.Y.Z`.
+   Then run `go build ./...` and `go vet` and `go test` on every package that
+   imports the SDK.
+3. Rust, in `src/crates/Cargo.toml`: before publication point each
+   `journal-sdk-*` workspace dependency at
+   `path = "<this checkout>/rust/src/crates/<crate>"`; after publication set
+   `version = "X.Y.Z"`. Then run `cargo test -p netflow-plugin`. The workspace
+   has git dependencies; `CARGO_NET_GIT_FETCH_WITH_CLI=true` fetches them with
+   your normal git credentials. Point `CARGO_HOME`, `CARGO_TARGET_DIR`,
+   `GOCACHE` and `GOMODCACHE` under `.local/`.
+4. Every compile error must match an entry in the upgrade notes, and every
+   failing test must be explained. The changes Netdata needs become the
+   Netdata update PR.
 
 ## Resume an interrupted release
 

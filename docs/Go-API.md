@@ -7,8 +7,21 @@ Install the Go submodule:
 
 <!-- illustrative-only: registry install command -->
 ```sh
-go get github.com/netdata/systemd-journal-sdk/go@v0.10.0
+go get github.com/netdata/systemd-journal-sdk/go@v0.11.0
 ```
+
+Upgrading from Go `v0.10.x`: `v0.11.0` changes `AddConjunction` and
+`AddDisjunction` on `Reader` and `DirectoryReader` to return `error`. Calls
+written as statements still compile; interfaces that list these methods and
+method values used as `func()` must change. `LogConfig` gains
+`FreshRealtimeSeedUsec`, so unkeyed `LogConfig` literals must add it. New
+sentinel errors `ErrTimestampOutOfRange` and `ErrJournalFileFull` are returned
+before any file mutation. Behavior changes match Rust: ordinary readers recover
+the intact entry prefix of an interrupted append by default, detected object
+chain cycles return errors, and `NewLog` sets aside an active file systemd
+would not continue and starts a new one. With root retention it archives the
+file instead, and it reports an error without touching a file whose header
+every open refuses.
 
 Import the journal package:
 
@@ -38,7 +51,7 @@ The Go SDK is pure Go and does not use CGO.
 
 Use `OpenFile` for one journal file.
 
-Recovery diagnostics in this example require an unreleased source build.
+Recovery diagnostics in this example are available since `v0.11.0`.
 
 <!-- verify-example: lang=go id=go-read-one-file -->
 ```go
@@ -84,7 +97,7 @@ Directory readers expose `RecoveryStatuses`, and facade callers use
 `SdJournalRecoveryStatuses`. See [[Reader-APIs|Reader APIs]] for error and
 strict-validation boundaries.
 
-In unreleased source builds, `Step` and facade iteration apply exact matches
+Since `v0.11.0`, `Step` and facade iteration apply exact matches
 through DATA indexes and posting arrays. Repeated values for one field are OR
 alternatives; different fields are combined with AND. `Next` and `Previous` are
 raw movement helpers; use `Step` and `StepBack` for filtered SDK iteration.
