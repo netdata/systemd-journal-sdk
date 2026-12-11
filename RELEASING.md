@@ -160,16 +160,37 @@ workspace `src/crates`) consume this SDK. Public SDK enums and config structs
 are deliberately exhaustive, so an SDK addition can break Netdata's build; the
 check finds every such break before Netdata upgrades.
 
-1. Export a current Netdata `master` (`git archive master src/go src/crates`)
-   into `.local/netdata-compat/` and work only on that copy.
+1. Export a current Netdata `master` into `.local/netdata-compat/` and work
+   only on that copy. From this checkout, with `<netdata clone>` a clone of
+   `netdata/netdata`:
+
+   ```sh
+   git -C <netdata clone> fetch origin master
+   mkdir -p .local/netdata-compat
+   git -C <netdata clone> archive origin/master src/go src/crates \
+     | tar -x -C .local/netdata-compat
+   ```
+
 2. Go, in `src/go`: before publication run
    `go mod edit -replace github.com/netdata/systemd-journal-sdk/go=<this checkout>/go`;
    after publication run `go get github.com/netdata/systemd-journal-sdk/go@vX.Y.Z`.
-   Then run `go build ./...` and `go vet` and `go test` on every package that
-   imports the SDK.
-3. Rust, in `src/crates/Cargo.toml`: before publication point each
-   `journal-sdk-*` workspace dependency at
-   `path = "<this checkout>/rust/src/crates/<crate>"`; after publication set
+   Then run `go build ./...`, list the packages that import the SDK, and run
+   `go vet` and `go test` on them:
+
+   ```sh
+   pkgs=$(go list -f '{{.ImportPath}} {{join .Imports " "}} {{join .TestImports " "}} {{join .XTestImports " "}}' ./... \
+     | grep 'github.com/netdata/systemd-journal-sdk/go' | cut -d' ' -f1)
+   go vet $pkgs && go test $pkgs
+   ```
+
+3. Rust, in `src/crates/Cargo.toml`: Netdata names the SDK crates with
+   `journal-sdk-<name>` keys and `package = "systemd-journal-sdk-<name>"`
+   (`common`, `core`, `host`, `index`, `log-writer`, `registry`); the crate
+   source is `rust/src/crates/journal-<name>` here. Before publication,
+   replace each key's `version = ...` with
+   `path = "<this checkout>/rust/src/crates/journal-<name>"`, keeping
+   `package`: a `version` left next to `path` must match the local `X.Y.Z`,
+   and the old pin does not. After publication, remove `path` and set
    `version = "X.Y.Z"`. Then run `cargo test -p netflow-plugin`. The workspace
    has git dependencies; `CARGO_NET_GIT_FETCH_WITH_CLI=true` fetches them with
    your normal git credentials. Point `CARGO_HOME`, `CARGO_TARGET_DIR`,

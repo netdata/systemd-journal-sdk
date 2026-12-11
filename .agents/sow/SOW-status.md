@@ -86,7 +86,8 @@ None.
 - SOW-0165 - Fresh-Chain Realtime Default Parity: decided 2026-11-03 (Rust
   adopts Go's zero floor after a Netdata caller check).
 - SOW-0169 - Pin The Stock journalctl Oracle In Interoperability Matrices:
-  decided 2026-11-03 (required `--journalctl PATH`); runs before SOW-0163.
+  decided 2026-11-03 (required `--journalctl PATH`); not a release
+  prerequisite (user, 2026-12-10).
 - SOW-0170 - Rust systemd-journal.plugin Rewrite: tracked 2026-11-03; not now,
   by user decision.
 - SOW-0171 - Continue Sealing When Reopening A Sealed File: tracked

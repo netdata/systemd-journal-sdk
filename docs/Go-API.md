@@ -16,12 +16,15 @@ written as statements still compile; interfaces that list these methods and
 method values used as `func()` must change. `LogConfig` gains
 `FreshRealtimeSeedUsec`, so unkeyed `LogConfig` literals must add it. New
 sentinel errors `ErrTimestampOutOfRange` and `ErrJournalFileFull` are returned
-before any file mutation. Behavior changes match Rust: ordinary readers recover
-the intact entry prefix of an interrupted append by default, detected object
-chain cycles return errors, and `NewLog` sets aside an active file systemd
-would not continue and starts a new one. With root retention it archives the
-file instead, and it reports an error without touching a file whose header
-every open refuses.
+by the file writer before it mutates the file. `Log` retries an entry that does
+not fit once in a new file, so an entry too large for any file returns
+`ErrJournalFileFull` after `Log` has already rotated to a new file. Behavior
+changes match Rust: ordinary readers recover the intact entry prefix of an
+interrupted append by default, detected object chain cycles return errors, and
+`NewLog` sets aside an active file systemd would not continue and starts a new
+one. With root retention it archives the file instead, and it reports an error
+without touching a file whose header every open refuses, or a compact file
+larger than 4 GiB.
 
 Import the journal package:
 
@@ -90,7 +93,7 @@ if status := r.RecoveryStatus(); status.Incomplete() {
 `GetEntry()` materializes maps and owned payloads. It is convenient, but it is
 not the lowest-cost scan path.
 
-Ordinary readers in that source build return an intact prefix and normal EOF
+Since `v0.11.0`, ordinary readers return an intact prefix and normal EOF
 after observed tail loss.
 `RecoveryStatus` describes that observation; it is not an integrity certificate.
 Directory readers expose `RecoveryStatuses`, and facade callers use
