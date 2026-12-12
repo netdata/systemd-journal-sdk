@@ -168,12 +168,14 @@ check finds every such break before Netdata upgrades.
    git -C <netdata clone> fetch origin master &&
      rm -rf .local/netdata-compat/src &&
      mkdir -p .local/netdata-compat &&
-     git -C <netdata clone> archive origin/master src/go src/crates \
+     git -C <netdata clone> archive FETCH_HEAD src/go src/crates \
      | tar -x -C .local/netdata-compat
    ```
 
-   A failed fetch stops the recipe before exporting a stale ref, and removing
-   the previous export keeps files Netdata has since deleted out of the check.
+   Archiving `FETCH_HEAD` exports the commit just fetched even when the clone
+   does not track `master`; a failed fetch stops the recipe before any export,
+   and removing the previous export keeps files Netdata has since deleted out
+   of the check.
 
 2. Go, in `src/go`: before publication run
    `go mod edit -replace github.com/netdata/systemd-journal-sdk/go=<this checkout>/go`;
