@@ -148,8 +148,8 @@ Open decisions:
 1. 2026-11-03 (user): every stock-invoking matrix requires `--journalctl PATH`;
    there is no `PATH` fallback. Run before SOW-0163 (v0.11.0 release), so the
    release gates use the pinned oracle.
-2. 2026-12-10 (user): no longer a release prerequisite; v0.11.0 is released
-   without it (SOW-0163 decision 2). This SOW stays pending for a later
+2. 2026-12-10 (user): no longer a release prerequisite; v0.11.0 will be
+   released without it (SOW-0163 decision 2; publication is SOW-0187). This SOW stays pending for a later
    release.
 
 ## Plan

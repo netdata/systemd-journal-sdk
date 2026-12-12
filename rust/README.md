@@ -582,9 +582,10 @@ matches and struct literals must handle them:
   mutation for entry timestamps systemd would refuse) and `JournalFileFull`
   (the file writer returns it before mutating the file when an entry could
   take the file past the `2^32 - 8 MiB` append ceiling; writers keep an 8 MiB
-  growth step below 4 GiB). `Log` retries such an entry once in a new file, so
-  an entry too large for any file returns `JournalFileFull` after `Log` has
-  already rotated to a new file.
+  growth step below 4 GiB). When the active file already has entries, `Log`
+  retries such an entry once in a new file, so an entry too large for any file
+  returns `JournalFileFull` after `Log` has already rotated; on an empty active
+  file it returns the error without rotating.
 - `IndexError` gains `FileReplaced`, returned when the journal file is replaced
   while it is being indexed.
 - The writer `Config` gains the public field `fresh_realtime_seed_usec`;
@@ -613,11 +614,14 @@ matches and struct literals must handle them:
   `0.10.0`). Older entries miss, so valid files rebuild once on demand after
   upgrade. Encountered required native-chain or posting failures now fail
   indexing; existing value-tolerance policies remain. A cache hit is now used
-  only while the file at that path has the identity (device, inode, creation
-  time) the index was built from; otherwise the index is rebuilt. Consumer
-  namespaces are unchanged. Known limit: after a file is moved into a watched
-  tree from outside, the registry does not see the replacement, and the old
-  file's cached index can be served until a rescan or cache eviction.
+  only while the identity (device, inode, creation time) the registry recorded
+  for that path matches the one the index was built from; otherwise the index
+  is rebuilt. The check uses the registry's recorded identity, not a fresh look
+  at the path, and is skipped when the platform reports neither inode nor
+  creation time. Consumer namespaces are unchanged. Known limit: after a file is
+  moved into a watched tree from outside, the registry does not see the
+  replacement, and the old file's cached index can be served until a rescan or
+  cache eviction.
 
 Upgrading from Rust `0.9.x`: `0.10.0` adds the public `Config.root_retention`
 field and the `LogLifecycleEvent::Archived` and `WriterError::RootRetention`

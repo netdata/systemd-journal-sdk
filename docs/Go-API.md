@@ -16,14 +16,15 @@ written as statements still compile; interfaces that list these methods and
 method values used as `func()` must change. `LogConfig` gains
 `FreshRealtimeSeedUsec`, so unkeyed `LogConfig` literals must add it. New
 sentinel errors `ErrTimestampOutOfRange` and `ErrJournalFileFull` are returned
-by the file writer before it mutates the file. `Log` retries an entry that does
-not fit once in a new file, so an entry too large for any file returns
-`ErrJournalFileFull` after `Log` has already rotated to a new file. Behavior
-changes match Rust: ordinary readers recover the intact entry prefix of an
-interrupted append by default, detected object chain cycles return errors, and
-`NewLog` sets aside an active file systemd would not continue and starts a new
-one. With root retention it archives the file instead, and it reports an error
-without touching a file whose header every open refuses, or a compact file
+by the file writer before it mutates the file. When the active file already has
+entries, `Log` retries an entry that does not fit once in a new file, so an
+entry too large for any file returns `ErrJournalFileFull` after `Log` has
+already rotated; on an empty active file it returns the error without rotating.
+Behavior changes match Rust: ordinary readers recover the intact entry prefix of
+an interrupted append by default, detected object chain cycles return errors,
+and `NewLog` sets aside an active file systemd would not continue and starts a
+new one. With root retention it archives the file instead, and it reports an
+error without touching a file whose header every open refuses, or a compact file
 larger than 4 GiB.
 
 Import the journal package:
