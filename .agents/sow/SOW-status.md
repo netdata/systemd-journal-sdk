@@ -1,6 +1,6 @@
 # SOW Status
 
-Last updated: 2026-12-09
+Last updated: 2026-12-10
 
 ## Completed SDK query work
 
@@ -25,7 +25,9 @@ order; the user may reorder it.
 8. SOW-0162 - Publishable C reader crate.
 9. SOW-0169 - Pin the stock journalctl oracle in interoperability matrices
    (decided 2026-11-03: required `--journalctl PATH`).
-10. SOW-0163 - v0.11.0 release.
+10. SOW-0163 - v0.11.0 release (preparation completed 2026-12-10; the user
+    released master as-is, so items 5, 7, 8 and 9 are not prerequisites;
+    publication is SOW-0187).
 11. SOW-0164 - Netdata SDK-exclusive adoption and vendored journal removal.
 12. SOW-0165 - Fresh-chain realtime default parity (decided 2026-11-03: Rust
     adopts Go's zero floor after a Netdata caller check).
@@ -75,14 +77,17 @@ None.
 - SOW-0125 - Netdata Filter Operators Gap Analysis: feature analysis; needs
   semantic decisions before implementation.
 - SOW-0162 - Publishable C Reader Crate: new, 2026-10-31.
-- SOW-0163 - v0.11.0 Release: new, 2026-10-31.
+- SOW-0187 - v0.11.0 Publication: open; activates after the SOW-0163
+  preparation PR merges. Publishes the crates, pushes the paired tags and
+  repeats the Netdata consumer check.
 - SOW-0164 - Netdata SDK-Exclusive Adoption And Vendored Journal Removal:
   supersedes SOW-0049 and SOW-0050. libsystemd stays where available; the SDK
   replaces the vendored reader, with verified feature parity (2026-11-03).
 - SOW-0165 - Fresh-Chain Realtime Default Parity: decided 2026-11-03 (Rust
   adopts Go's zero floor after a Netdata caller check).
 - SOW-0169 - Pin The Stock journalctl Oracle In Interoperability Matrices:
-  decided 2026-11-03 (required `--journalctl PATH`); runs before SOW-0163.
+  decided 2026-11-03 (required `--journalctl PATH`); not a release
+  prerequisite (user, 2026-12-10).
 - SOW-0170 - Rust systemd-journal.plugin Rewrite: tracked 2026-11-03; not now,
   by user decision.
 - SOW-0171 - Continue Sealing When Reopening A Sealed File: tracked
@@ -103,6 +108,14 @@ None.
   Needs a fix-choice decision at activation.
 
 ## Recently Closed Or Completed
+
+- SOW-0163 - v0.11.0 Release Preparation: completed 2026-12-10 in the release
+  PR. Bumps Rust metadata and install examples to `0.11.0`, replaces
+  "unreleased" wording with versioned wording, adds Rust and Go `0.10.x`
+  upgrade notes, and adds the Netdata consumer check to `RELEASING.md` and
+  `project-release`. Netdata's Go consumers pass unchanged; `netflow-plugin`
+  needs one `LogLifecycleEvent::Archived` arm and three test-helper changes.
+  Publication is SOW-0187.
 
 - SOW-0184 - Review Follow-Ups After The Stack Merge: completed 2026-12-04.
   Every follow-up from the PR #14-#30 reviews is implemented or recorded:

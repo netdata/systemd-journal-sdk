@@ -18,7 +18,7 @@ alias it as `journal` in Cargo dependencies to keep the existing
 
 ```toml
 [dependencies]
-journal = { package = "systemd-journal-sdk", version = "0.10.0" }
+journal = { package = "systemd-journal-sdk", version = "0.11.0" }
 ```
 
 The Rust workspace also publishes lower-level project-prefixed packages for
@@ -35,14 +35,22 @@ Netdata Rust integrations:
 
 ## Go Module Release
 
-Go consumers install `github.com/netdata/systemd-journal-sdk/go@v0.10.0`.
-The paired Rust/Go `0.10.0` release adds opt-in dedicated root history
-retention and stricter stable-header validation for append recovery and
-excluded-writer snapshots. Root `v0.10.0` and submodule
-`go/v0.10.0` tags must identify the same release source commit, and Rust
-registry packages `0.10.0` are published from that commit. The previous paired
-`0.9.0` release added the IndexedSnapshot surface and strict offline index
-verification.
+Go consumers install `github.com/netdata/systemd-journal-sdk/go@v0.11.0`.
+The paired Rust/Go `0.11.0` release hardens readers and writers against
+damaged and interrupted files, adds boot listing, export and JSON entry
+encoders, verification-key parsing, directional cursor seeks and observed-time
+paging for the Netdata logs function, and fixes Rust registry and index-cache
+handling of relative, replaced and retargeted files, except the stale-index
+window for files moved into a watched tree that the registry has not seen
+(tracked by SOW-0186). Root `v0.11.0` and
+submodule `go/v0.11.0` tags must identify the same release source commit, and
+Rust registry packages `0.11.0` are published from that commit. Public SDK
+enums and config structs stay exhaustive on purpose (user decision
+2026-12-10): additions break exhaustive consumer code so each upgrade reviews
+them, and every such change is listed in the upgrade notes. The previous
+paired `0.10.0` release added opt-in dedicated root history retention and
+stricter stable-header validation; `0.9.0` added the IndexedSnapshot surface
+and strict offline index verification.
 
 Earlier staggered release: Go `0.8.2` added `Log.CloseWithoutRetention()`; Rust
 registry packages advanced separately to `0.8.2` from a later merged commit, and
@@ -1002,7 +1010,8 @@ Accepted reader API layers:
   consumer-side semantic migrations without changing the physical cache
   directory. Setting the builder namespace does not rewrite keys constructed
   elsewhere with `FileIndexKey::new()`.
-  Unreleased source builds use generation 4 after native-array completeness
+  Release `0.11.0` ships generation 6; `0.10.0` used generation 3.
+  Generation 4 followed native-array completeness
   repairs. Generation-3 entries miss: valid files rebuild on demand once after
   upgrade. Encountered required native-chain or posting failures fail indexing;
   existing per-object value tolerance remains. Old storage follows normal
@@ -1389,7 +1398,7 @@ Current Rust reader feature slice:
   active;
 - libsystemd-style match tree behavior from `SdJournalAddMatch()`,
   `SdJournalAddDisjunction()`, and `SdJournalAddConjunction()`;
-- unreleased exact SDK/facade filters resolve native DATA hash/posting indexes
+- since `0.11.0`, exact SDK/facade filters resolve native DATA hash/posting indexes
   in both languages, preserving same-field OR and different-field AND grouping
   without expanding unrelated rows. Go `Step`/`StepBack` apply filters; its raw
   `Next`/`Previous` movement helpers do not. File/directory/facade group operators return

@@ -3,14 +3,18 @@
 This module contains pure-Go systemd journal reader and writer components. It
 does not use CGO, native addons, or libsystemd linkage.
 
-Install Go release `v0.10.0`:
+Install Go release `v0.11.0`:
 
 ```sh
-go get github.com/netdata/systemd-journal-sdk/go@v0.10.0
+go get github.com/netdata/systemd-journal-sdk/go@v0.11.0
 ```
 
-This release adds opt-in dedicated root history retention
-(`LogConfig.RootRetention`). Bounded `IndexedSnapshot` traversal and strict
+This release hardens readers and writers against damaged and interrupted
+files and adds boot listing, export and JSON entry encoders, verification-key
+parsing, directional cursor seeks and observed-time paging for the Netdata
+logs function; see [the Go API guide](../docs/Go-API.md) for upgrade notes.
+Opt-in dedicated root history retention (`LogConfig.RootRetention`) is
+available since `v0.10.0`. Bounded `IndexedSnapshot` traversal and strict
 offline index verification are available since `v0.9.0`.
 `Log.CloseWithoutRetention()`, for closing before changing
 retention settings, is available since `v0.8.2`. Go `1.26.2` or newer is required.

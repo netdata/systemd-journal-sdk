@@ -85,7 +85,7 @@ Performance rules:
 
 ## Observed Tail Recovery
 
-Unreleased source builds recover the intact entry prefix by default when an
+Since `0.11.0`, readers recover the intact entry prefix by default when an
 interrupted append leaves a final ENTRY or ENTRY array unavailable. This applies
 to ordinary file readers, directory readers and facades, including ordinary
 readers with snapshot bounds. Iteration ends normally after that prefix: Go
@@ -235,7 +235,7 @@ Field-name enumeration and unique-value queries must use journal indexes.
 Use list-return APIs only when the caller needs the full owned result set. Use
 visitor APIs when streaming is enough.
 
-Unreleased source builds return an error for detected cycles in traversed hash,
+Since `0.11.0`, readers return an error for detected cycles in traversed hash,
 FIELD DATA or ENTRY-array chains. This check uses the native indexes; opening a
 file does not certify the
 whole graph. Handle errors from query setup and from individual enumeration
@@ -310,7 +310,7 @@ path.
 
 ## Compressed Input
 
-With the unreleased reader hardening changes, both SDKs decode complete supported
+Since `0.11.0`, both SDKs decode complete supported
 Zstandard streams, including unknown-size,
 concatenated and skippable frames. A bad checksum, truncated later frame or
 trailing garbage returns an error. The DATA output limit is 768 MiB across all

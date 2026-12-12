@@ -11,7 +11,7 @@ alias if existing code should import it as `journal`:
 
 ```toml
 [dependencies]
-journal = { package = "systemd-journal-sdk", version = "0.10.0" }
+journal = { package = "systemd-journal-sdk", version = "0.11.0" }
 ```
 
 The workspace also publishes project-prefixed lower-level packages for
@@ -572,6 +572,56 @@ for API examples, caller exclusion, borrowed payloads and recovery costs. Failur
 after a possible file or publication-state mutation prevent further mutation and
 preserve uncertain files during cleanup. Validation and capacity failures known
 to precede mutation leave the writer reusable.
+
+Upgrading from Rust `0.10.x`: `0.11.0` makes the following source-breaking
+changes. None of the affected types is `#[non_exhaustive]`, so exhaustive enum
+matches and struct literals must handle them:
+
+- `JournalError` gains `CyclicObjectChain` (a detected cycle in a traversed
+  hash, FIELD DATA or ENTRY-array chain), `TimestampOutOfRange` (returned before
+  mutation for entry timestamps systemd would refuse) and `JournalFileFull`
+  (the file writer returns it before mutating the file when an entry could
+  take the file past the `2^32 - 8 MiB` append ceiling; writers keep an 8 MiB
+  growth step below 4 GiB). When the active file already has entries, `Log`
+  retries such an entry once in a new file, so an entry too large for any file
+  returns `JournalFileFull` after `Log` has already rotated; on an empty active
+  file it returns the error without rotating.
+- `IndexError` gains `FileReplaced`, returned when the journal file is replaced
+  while it is being indexed.
+- The writer `Config` gains the public field `fresh_realtime_seed_usec`;
+  `Config::new` leaves it `None`.
+- `DirectoryReader::list_boots` returns `Result<Vec<BootInfo>>` (the SDK
+  `Result` alias) and `SdJournal::list_boots` returns
+  `std::result::Result<Vec<BootInfo>, Error>` with the facade `Error`, instead
+  of `Vec<BootInfo>`.
+
+`0.11.0` also changes behavior:
+
+- `JournalFile::open_for_append` refuses, before any mutation, targets that
+  systemd's writer refuses: archived and sealed files, unknown header layouts,
+  and files whose tail timestamps or size systemd would not continue. `Log`
+  sets such an active file aside and continues the sequence in a new file, as
+  systemd does. With root retention it archives the file instead, and it
+  reports an error without touching a file whose header every open refuses,
+  or a compact file larger than 4 GiB. `open_for_archive` still opens other
+  refused append targets to close or archive.
+- The lower-level `JournalObject::EXPECTED_TYPE` hint now has a default, so
+  custom object implementations can omit it; existing ones still compile.
+- Ordinary readers recover the intact entry prefix by default when an
+  interrupted append leaves the tail unavailable; see
+  [Reader APIs](../docs/Reader-APIs.md).
+- The `journal-engine` persisted index cache is generation 6 (generation 3 in
+  `0.10.0`). Older entries miss, so valid files rebuild once on demand after
+  upgrade. Encountered required native-chain or posting failures now fail
+  indexing; existing value-tolerance policies remain. A cache hit is now used
+  only while the identity (device, inode, creation time) the registry recorded
+  for that path matches the one the index was built from; otherwise the index
+  is rebuilt. The check uses the registry's recorded identity, not a fresh look
+  at the path, and is skipped when the platform reports neither inode nor
+  creation time. Consumer namespaces are unchanged. Known limit: after a file is
+  moved into a watched tree from outside, the registry does not see the
+  replacement, and the old file's cached index can be served until a rescan or
+  cache eviction.
 
 Upgrading from Rust `0.9.x`: `0.10.0` adds the public `Config.root_retention`
 field and the `LogLifecycleEvent::Archived` and `WriterError::RootRetention`
