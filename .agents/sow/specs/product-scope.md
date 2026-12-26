@@ -305,6 +305,16 @@ Reader compatibility:
   is not a production reader mode.
 - Go Netdata queries must release file descriptors and mapped windows on
   a recovered memory fault, including during initial FIELD enumeration.
+- Go and Rust Netdata queries expand the selected page after scanning. During
+  expansion they open each path once, one at a time, and read the recorded
+  ENTRY offsets without a time search. Go skips loading the ENTRY array.
+  The file ID and full entry cursor must match the scan. If the file or
+  entry is no longer available, the row retains its position, timestamp and
+  file path without journal fields. The response is partial and lists the
+  affected files and cursors in page order in `_journal_files.errors`.
+  Only successful expansions count toward `returned_row_expansions`.
+  The cursor comes from the ENTRY header. Checking it does not validate
+  ENTRY-to-DATA links. Strict index verification requires writer exclusion.
 - Reader SDKs should expose a current-entry payload visitor/enumerator hot path
   so consumers that already operate on `FIELD=value` bytes do not need to
   materialize full entry maps.

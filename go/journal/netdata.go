@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"container/heap"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -742,8 +743,10 @@ func (r netdataRequest) distinctFilterFields() int {
 }
 
 type netdataLocatedRow struct {
-	FilePath string
-	Row      ExplorerRow
+	FilePath    string
+	FileID      UUID
+	EntryOffset uint64
+	Row         ExplorerRow
 }
 
 type netdataCombinedResult struct {
@@ -1156,15 +1159,20 @@ func histogramBucketCountForNetdataQuery(query ExplorerQuery) int {
 	return len(histogram.Buckets)
 }
 
-func (c *netdataCombinedResult) merge(path string, result ExplorerResult, direction Direction, limit int) error {
+func (c *netdataCombinedResult) merge(path string, result explorerCursorRows, direction Direction, limit int) error {
 	if result.Histogram != nil {
 		if err := mergeExplorerHistogram(&c.Histogram, *result.Histogram); err != nil {
 			return err
 		}
 	}
 	c.mergeStats(result.Stats)
-	for _, row := range result.Rows {
-		c.Rows = append(c.Rows, netdataLocatedRow{FilePath: path, Row: row})
+	for i, row := range result.Rows {
+		c.Rows = append(c.Rows, netdataLocatedRow{
+			FilePath:    path,
+			FileID:      result.fileID,
+			EntryOffset: result.entryOffsets[i],
+			Row:         row,
+		})
 	}
 	for field := range result.ColumnFields {
 		c.ColumnFields[field] = struct{}{}
@@ -1196,23 +1204,54 @@ func (c *netdataCombinedResult) sortAndLimit(direction Direction, limit int) {
 	c.Stats.RowsReturned = uint64(len(c.Rows))
 }
 
+// expandRowPayloads reads the fields of the page's rows. The rows of several
+// files can alternate, so they are read by file: each file is opened once, and
+// one file is open at a time.
 func (c *netdataCombinedResult) expandRowPayloads(readerOptions ReaderOptions) {
-	if len(c.Rows) == 0 {
-		c.Stats.RowsReturned = 0
-		return
+	var paths []string
+	rowsByFile := make(map[string][]int)
+	for i, row := range c.Rows {
+		if len(row.Row.Payloads) != 0 {
+			continue
+		}
+		if _, ok := rowsByFile[row.FilePath]; !ok {
+			paths = append(paths, row.FilePath)
+		}
+		rowsByFile[row.FilePath] = append(rowsByFile[row.FilePath], i)
 	}
-	for i := range c.Rows {
-		if len(c.Rows[i].Row.Payloads) != 0 {
-			continue
-		}
-		if err := expandLocatedRowPayloads(&c.Rows[i], readerOptions); err != nil {
+	rowErrors := make(map[int]error)
+	for _, path := range paths {
+		c.expandFileRows(path, rowsByFile[path], readerOptions, rowErrors)
+	}
+	for i, row := range c.Rows {
+		if err := rowErrors[i]; err != nil {
 			c.Partial = true
-			c.FileErrors = append(c.FileErrors, fmt.Sprintf("%s cursor %s: %v", c.Rows[i].FilePath, c.Rows[i].Row.Cursor, err))
-			continue
+			c.FileErrors = append(c.FileErrors, fmt.Sprintf("%s cursor %s: %v", row.FilePath, row.Row.Cursor, err))
 		}
-		c.Stats.ReturnedRowExpansions++
 	}
 	c.Stats.RowsReturned = uint64(len(c.Rows))
+}
+
+// expandFileRows owns the reader of one file and closes it before it returns,
+// also on a panic, such as a memory fault that the caller recovers.
+func (c *netdataCombinedResult) expandFileRows(path string, rows []int, readerOptions ReaderOptions, rowErrors map[int]error) {
+	reader, err := openRowReader(path, readerOptions)
+	if err != nil {
+		for _, i := range rows {
+			rowErrors[i] = err
+		}
+		return
+	}
+	defer reader.Close()
+	for _, i := range rows {
+		payloads, err := readRowPayloads(reader, &c.Rows[i])
+		if err != nil {
+			rowErrors[i] = err
+			continue
+		}
+		c.Rows[i].Row.Payloads = payloads
+		c.Stats.ReturnedRowExpansions++
+	}
 }
 
 func (c *netdataCombinedResult) mergeStats(stats ExplorerStats) {
@@ -1319,21 +1358,28 @@ func (c netdataCombinedResult) reportableFacetFields(requested [][]byte) []strin
 	return fields
 }
 
-func expandLocatedRowPayloads(row *netdataLocatedRow, readerOptions ReaderOptions) error {
-	reader, err := OpenFileWithOptions(row.FilePath, readerOptions)
+var errRowUnavailable = errors.New("selected row is no longer available")
+
+// openRowReader does not load the entry array, which takes time in proportion
+// to the entries of the file: the rows know the offsets of their entries.
+var openRowReader = func(path string, options ReaderOptions) (*Reader, error) {
+	return openFileWithOptions(path, options, false)
+}
+
+func readRowPayloads(reader *Reader, located *netdataLocatedRow) ([][]byte, error) {
+	// A rotation can put a new file at the path after the row was selected.
+	if reader.header.fileID != located.FileID {
+		return nil, errRowUnavailable
+	}
+	entry, err := reader.readEntryAt(located.EntryOffset)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer reader.Close()
-	if err := reader.SeekCursor(row.Row.Cursor); err != nil {
-		return err
+	// Another entry must never lend its fields to the row.
+	if entry.Cursor != located.Row.Cursor {
+		return nil, errRowUnavailable
 	}
-	entry, err := reader.GetEntry()
-	if err != nil {
-		return err
-	}
-	row.Row.Payloads = entry.Payloads
-	return nil
+	return entry.Payloads, nil
 }
 
 func mergeExplorerHistogram(target **ExplorerHistogram, source ExplorerHistogram) error {

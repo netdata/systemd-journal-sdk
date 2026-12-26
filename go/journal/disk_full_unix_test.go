@@ -426,6 +426,35 @@ func TestQueryClosesFilesAfterMemoryFault(t *testing.T) {
 	}
 }
 
+func TestQueryClosesRowReaderOnMemoryFault(t *testing.T) {
+	path := createExplorerManyJournal(t, 20_000)
+	var access readerAccessor
+	original := openRowReader
+	defer func() { openRowReader = original }()
+	openRowReader = func(path string, options ReaderOptions) (*Reader, error) {
+		reader, err := original(path, options)
+		if err != nil {
+			return nil, err
+		}
+		access = reader.accessor
+		return reader, os.Truncate(path, 0)
+	}
+	fault := func() (reason any) {
+		defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+		defer func() { reason = recover() }()
+		_, _ = SystemdJournalPluginCompatibleNetdataFunction().RunDirectoryRequestJSONWithOptions(filepath.Dir(path), map[string]any{
+			"after": float64(1_700_000_000), "before": float64(1_800_000_000), "last": float64(200),
+		}, DefaultNetdataFunctionRunOptions())
+		return nil
+	}()
+	if _, ok := fault.(interface{ Addr() uintptr }); !ok {
+		t.Fatalf("expected a memory fault while reading rows, got %v", fault)
+	}
+	if stats := access.stats(); stats.MappedBytes != 0 || stats.MapCount == 0 || stats.MapCount != stats.UnmapCount {
+		t.Errorf("reader windows left mapped: %+v", stats)
+	}
+}
+
 func TestExistingRangeFallbackRequiresCompleteIO(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "existing")
 	data := bytes.Repeat([]byte("existing"), reservationChunk/8+3)

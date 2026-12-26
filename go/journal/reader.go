@@ -245,7 +245,8 @@ func OpenFileWithOptions(path string, opts ReaderOptions) (*Reader, error) {
 }
 
 // openFileWithOptions opens a journal file. loadEntries=false is only for
-// header and FIELD/DATA-index operations that never traverse ENTRY arrays.
+// operations that never traverse ENTRY arrays: the header, the FIELD/DATA
+// indexes and entries at known offsets.
 func openFileWithOptions(path string, opts ReaderOptions, loadEntries bool) (*Reader, error) {
 	return openFileWithPolicy(path, opts, loadEntries, true)
 }

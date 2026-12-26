@@ -250,10 +250,17 @@ pub struct ExplorerRow {
     pub payloads: Vec<Vec<u8>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ExplorerRowPayloadMode {
+enum ExplorerRowPayloadMode<'a> {
     Expand,
-    CursorOnly,
+    CursorOnly(&'a mut Vec<NonZeroU64>),
+}
+
+// Keep file positions out of the public ExplorerRow and ExplorerResult types.
+#[derive(Debug)]
+pub(super) struct CursorRows {
+    pub result: ExplorerResult,
+    pub file_id: [u8; 16],
+    pub offsets: Vec<NonZeroU64>,
 }
 
 #[derive(Debug, Clone)]
@@ -1194,7 +1201,12 @@ impl FileReader {
         query: &ExplorerQuery,
         strategy: ExplorerStrategy,
     ) -> Result<ExplorerResult> {
-        self.explore_with_strategy_and_payload_mode(query, strategy, ExplorerRowPayloadMode::Expand)
+        self.explore_with_strategy_and_payload_mode(
+            query,
+            strategy,
+            &mut ExplorerRowPayloadMode::Expand,
+            None,
+        )
     }
 
     pub fn explore_with_strategy_and_control(
@@ -1203,65 +1215,64 @@ impl FileReader {
         strategy: ExplorerStrategy,
         control: &mut ExplorerControl<'_>,
     ) -> Result<ExplorerResult> {
-        validate_no_debug_column_collection(query)?;
-        self.explore_with_strategy_and_payload_mode_unchecked(
+        self.explore_with_strategy_and_payload_mode(
             query,
             strategy,
-            ExplorerRowPayloadMode::Expand,
+            &mut ExplorerRowPayloadMode::Expand,
             Some(control),
         )
     }
 
-    #[cfg(test)]
-    pub(crate) fn explore_with_strategy_cursor_rows(
-        &mut self,
-        query: &ExplorerQuery,
-        strategy: ExplorerStrategy,
-    ) -> Result<ExplorerResult> {
-        self.explore_with_strategy_and_payload_mode(
-            query,
-            strategy,
-            ExplorerRowPayloadMode::CursorOnly,
-        )
-    }
-
-    pub(crate) fn explore_with_strategy_cursor_rows_controlled(
+    pub(super) fn explore_with_strategy_cursor_rows_controlled(
         &mut self,
         query: &ExplorerQuery,
         strategy: ExplorerStrategy,
         control: &mut ExplorerControl<'_>,
-    ) -> Result<ExplorerResult> {
-        validate_no_debug_column_collection(query)?;
-        self.explore_with_strategy_and_payload_mode_unchecked(
+    ) -> Result<CursorRows> {
+        let mut offsets = Vec::new();
+        let result = self.explore_with_strategy_and_payload_mode(
             query,
             strategy,
-            ExplorerRowPayloadMode::CursorOnly,
+            &mut ExplorerRowPayloadMode::CursorOnly(&mut offsets),
             Some(control),
-        )
+        )?;
+        debug_assert_eq!(result.rows.len(), offsets.len());
+        Ok(CursorRows {
+            result,
+            file_id: self.header_snapshot.header.file_id,
+            offsets,
+        })
+    }
+
+    // Use a dedicated reader for expansion. Loading the row view at its known
+    // offset leaves the traversal cursor untouched and works across clock resets.
+    pub(super) fn read_explorer_row_payloads(
+        &mut self,
+        file_id: [u8; 16],
+        entry_offset: NonZeroU64,
+        cursor: &str,
+    ) -> Result<Vec<Vec<u8>>> {
+        if self.header_snapshot.header.file_id != file_id {
+            return Err(SdkError::NoEntry);
+        }
+        self.inner
+            .with_file(|file| self.row.load_entry(file, entry_offset))?;
+        if self.get_cursor()? != cursor {
+            return Err(SdkError::NoEntry);
+        }
+        let mut payloads = Vec::new();
+        self.collect_entry_payloads(&mut payloads)?;
+        Ok(payloads)
     }
 
     fn explore_with_strategy_and_payload_mode(
         &mut self,
         query: &ExplorerQuery,
         strategy: ExplorerStrategy,
-        row_payload_mode: ExplorerRowPayloadMode,
-    ) -> Result<ExplorerResult> {
-        validate_no_debug_column_collection(query)?;
-        self.explore_with_strategy_and_payload_mode_unchecked(
-            query,
-            strategy,
-            row_payload_mode,
-            None,
-        )
-    }
-
-    fn explore_with_strategy_and_payload_mode_unchecked(
-        &mut self,
-        query: &ExplorerQuery,
-        strategy: ExplorerStrategy,
-        row_payload_mode: ExplorerRowPayloadMode,
+        row_payload_mode: &mut ExplorerRowPayloadMode<'_>,
         mut control: Option<&mut ExplorerControl<'_>>,
     ) -> Result<ExplorerResult> {
+        validate_no_debug_column_collection(query)?;
         match strategy {
             ExplorerStrategy::Traversal => {
                 self.explore_traversal(query, row_payload_mode, control.as_deref_mut())
@@ -1276,7 +1287,7 @@ impl FileReader {
     fn explore_traversal(
         &mut self,
         query: &ExplorerQuery,
-        row_payload_mode: ExplorerRowPayloadMode,
+        row_payload_mode: &mut ExplorerRowPayloadMode<'_>,
         mut control: Option<&mut ExplorerControl<'_>>,
     ) -> Result<ExplorerResult> {
         validate_query(query)?;
@@ -1306,7 +1317,7 @@ impl FileReader {
     fn explore_traversal_combined(
         &mut self,
         query: &ExplorerQuery,
-        row_payload_mode: ExplorerRowPayloadMode,
+        row_payload_mode: &mut ExplorerRowPayloadMode<'_>,
         result: &mut ExplorerResult,
         facet_groups: &[FacetPassGroup],
         control: Option<&mut ExplorerControl<'_>>,
@@ -1333,7 +1344,7 @@ impl FileReader {
     fn explore_traversal_split(
         &mut self,
         query: &ExplorerQuery,
-        row_payload_mode: ExplorerRowPayloadMode,
+        row_payload_mode: &mut ExplorerRowPayloadMode<'_>,
         result: &mut ExplorerResult,
         facet_groups: Vec<FacetPassGroup>,
         mut control: Option<&mut ExplorerControl<'_>>,
@@ -1375,12 +1386,16 @@ impl FileReader {
     fn explore_compare(
         &mut self,
         query: &ExplorerQuery,
-        row_payload_mode: ExplorerRowPayloadMode,
+        row_payload_mode: &mut ExplorerRowPayloadMode<'_>,
     ) -> Result<ExplorerResult> {
         let traversal_started = Instant::now();
         let traversal = self.explore_traversal(query, row_payload_mode, None)?;
         let traversal_duration = traversal_started.elapsed();
 
+        // Compare returns the indexed rows, so only keep their positions.
+        if let ExplorerRowPayloadMode::CursorOnly(offsets) = row_payload_mode {
+            offsets.clear();
+        }
         let index_started = Instant::now();
         let mut indexed = self.explore_indexed(query, row_payload_mode, None)?;
         let index_duration = index_started.elapsed();
@@ -1402,7 +1417,7 @@ impl FileReader {
     fn explore_indexed(
         &mut self,
         query: &ExplorerQuery,
-        row_payload_mode: ExplorerRowPayloadMode,
+        row_payload_mode: &mut ExplorerRowPayloadMode<'_>,
         mut control: Option<&mut ExplorerControl<'_>>,
     ) -> Result<ExplorerResult> {
         validate_query(query)?;
@@ -1418,7 +1433,7 @@ impl FileReader {
     fn indexed_collect_rows(
         &mut self,
         query: &ExplorerQuery,
-        row_payload_mode: ExplorerRowPayloadMode,
+        row_payload_mode: &mut ExplorerRowPayloadMode<'_>,
         result: &mut ExplorerResult,
         control: Option<&mut ExplorerControl<'_>>,
     ) -> Result<()> {
@@ -1604,7 +1619,7 @@ impl FileReader {
         &mut self,
         query: &ExplorerQuery,
         result: &mut ExplorerResult,
-        row_payload_mode: ExplorerRowPayloadMode,
+        row_payload_mode: &mut ExplorerRowPayloadMode<'_>,
         effective_realtime: u64,
     ) -> Result<()> {
         if row_within_anchor(query, effective_realtime) && result.rows.len() < query.limit {
@@ -1622,7 +1637,7 @@ impl FileReader {
         query: &ExplorerQuery,
         accumulator: &mut ExplorerAccumulator,
         result: &mut ExplorerResult,
-        row_payload_mode: ExplorerRowPayloadMode,
+        row_payload_mode: &mut ExplorerRowPayloadMode<'_>,
         scanned: MainScannedRow<'_>,
         control: Option<&mut ExplorerControl<'_>>,
     ) -> Result<bool> {
@@ -1772,7 +1787,7 @@ impl FileReader {
         query: &ExplorerQuery,
         accumulator: &mut ExplorerAccumulator,
         result: &mut ExplorerResult,
-        row_payload_mode: ExplorerRowPayloadMode,
+        row_payload_mode: &mut ExplorerRowPayloadMode<'_>,
         mode: CombinedScanMode,
         scanned: MainScannedRow<'_>,
         control: Option<&mut ExplorerControl<'_>>,
@@ -1816,7 +1831,7 @@ impl FileReader {
         query: &ExplorerQuery,
         accumulator: &mut ExplorerAccumulator,
         result: &mut ExplorerResult,
-        row_payload_mode: ExplorerRowPayloadMode,
+        row_payload_mode: &mut ExplorerRowPayloadMode<'_>,
         mut control: Option<&mut ExplorerControl<'_>>,
     ) -> Result<()> {
         self.seek_for_explorer(query);
@@ -1878,7 +1893,7 @@ impl FileReader {
         accumulator: &mut ExplorerAccumulator,
         result: &mut ExplorerResult,
         include_facets: bool,
-        row_payload_mode: ExplorerRowPayloadMode,
+        row_payload_mode: &mut ExplorerRowPayloadMode<'_>,
         mut control: Option<&mut ExplorerControl<'_>>,
     ) -> Result<()> {
         self.seek_for_explorer(query);
@@ -2129,13 +2144,18 @@ impl FileReader {
         &mut self,
         realtime_usec: u64,
         stats: &mut ExplorerStats,
-        row_payload_mode: ExplorerRowPayloadMode,
+        row_payload_mode: &mut ExplorerRowPayloadMode<'_>,
     ) -> Result<ExplorerRow> {
         let cursor = self.get_cursor()?;
         let mut payloads = Vec::new();
-        if row_payload_mode == ExplorerRowPayloadMode::Expand {
-            self.collect_entry_payloads(&mut payloads)?;
-            stats.returned_row_expansions = stats.returned_row_expansions.saturating_add(1);
+        match row_payload_mode {
+            ExplorerRowPayloadMode::Expand => {
+                self.collect_entry_payloads(&mut payloads)?;
+                stats.returned_row_expansions = stats.returned_row_expansions.saturating_add(1);
+            }
+            ExplorerRowPayloadMode::CursorOnly(offsets) => {
+                offsets.push(self.row.entry_offset().ok_or(SdkError::NoEntry)?);
+            }
         }
         Ok(ExplorerRow {
             realtime_usec,
@@ -3610,7 +3630,11 @@ mod tests {
 
         let mut reader = FileReader::open(&path).expect("reopen reader");
         let err = reader
-            .explore_with_strategy_cursor_rows(&query, ExplorerStrategy::Traversal)
+            .explore_with_strategy_cursor_rows_controlled(
+                &query,
+                ExplorerStrategy::Traversal,
+                &mut ExplorerControl::new(),
+            )
             .expect_err("cursor-row explorer also rejects debug-only column collection");
         assert!(matches!(err, SdkError::Unsupported(_)));
     }
@@ -3902,22 +3926,27 @@ mod tests {
             ..ExplorerQuery::default()
         };
         let mut reader = FileReader::open(&path).expect("open reader");
-        let result = reader
-            .explore_with_strategy_cursor_rows(&query, ExplorerStrategy::Traversal)
+        let selected = reader
+            .explore_with_strategy_cursor_rows_controlled(
+                &query,
+                ExplorerStrategy::Traversal,
+                &mut ExplorerControl::new(),
+            )
             .expect("explore cursor rows");
+        let result = selected.result;
+        assert_eq!(selected.offsets.len(), 1);
 
         assert_eq!(result.rows.len(), 1);
         assert!(result.rows[0].payloads.is_empty());
         assert_eq!(result.stats.returned_row_expansions, 0);
 
-        let cursor = result.rows[0].cursor.clone();
-        let mut reader = FileReader::open(&path).expect("reopen reader");
-        reader.seek_cursor(&cursor).expect("seek cursor");
-        assert!(reader.test_cursor(&cursor).expect("test cursor"));
-
-        let mut payloads = Vec::new();
-        reader
-            .collect_entry_payloads(&mut payloads)
+        let payloads = FileReader::open(&path)
+            .expect("reopen reader")
+            .read_explorer_row_payloads(
+                selected.file_id,
+                selected.offsets[0],
+                &result.rows[0].cursor,
+            )
             .expect("collect payloads");
         assert!(payloads.iter().any(|payload| payload == b"MESSAGE=hello"));
     }

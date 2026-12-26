@@ -1,6 +1,6 @@
 # SOW Status
 
-Last updated: 2026-12-24
+Last updated: 2026-12-25
 
 ## Completed SDK query work
 
@@ -57,6 +57,7 @@ order; the user may reorder it.
     differs (completed 2026-11-06, options A and 2B).
 26. SOW-0175 - Split the journalctl rewrites by responsibility (tracked by user
     decision 2026-11-07; after SOW-0097).
+27. SOW-0192 - Rust query rows with one open per file (completed 2026-12-25).
 
 ## Current
 
@@ -105,6 +106,15 @@ None.
   Needs a fix-choice decision at activation.
 
 ## Recently Closed Or Completed
+
+- SOW-0192 - Rust Query Rows With One Open Per File, completed 2026-12-25.
+  Rust reads selected entries at recorded offsets, opening each path once
+  during expansion. Unavailable rows retain their positions as in Go.
+
+- SOW-0191 - Read The Rows Of A Page With One Open Per File: completed
+  2026-12-25. Go opens each file once during page expansion. Keeping row
+  locations private restores three-value `ExplorerRow` literals. SOW-0192
+  completed the Rust follow-up.
 
 - SOW-0190 - v0.12.0 Publication: completed 2026-12-24. Release run
   51598418663 published all eight crates; annotated `v0.12.0` and `go/v0.12.0`

@@ -1,6 +1,6 @@
 use crate::directory::is_journal_file_name;
 use crate::explorer::{
-    ExplorerSamplingState, empty_histogram_for_query, histogram_bucket_count_for_query,
+    CursorRows, ExplorerSamplingState, empty_histogram_for_query, histogram_bucket_count_for_query,
 };
 use crate::{
     Direction, ExplorerAnchor, ExplorerControl, ExplorerFieldMode, ExplorerFilter,
@@ -12,9 +12,10 @@ use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 use std::cell::RefCell;
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
 #[cfg(unix)]
 use std::ffi::CStr;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -547,7 +548,9 @@ where
                 break;
             }
         }
-        combined.expand_row_payloads(self.config.reader_options);
+        combined.expand_row_payloads(|path| {
+            FileReader::open_with_options(path, self.config.reader_options)
+        });
         combined.page_counters = Some(page_window.into_inner().counters());
         Ok(combined)
     }
@@ -585,7 +588,7 @@ where
         sampling_state: Option<&mut ExplorerSamplingState>,
         progress: ProgressContext,
         realtime_delta_usec: u64,
-    ) -> Result<(ExplorerResult, Option<ExplorerStopReason>)> {
+    ) -> Result<(CursorRows, Option<ExplorerStopReason>)> {
         let cancellation_callback = options.cancellation_callback;
         let progress_interval = options.progress_interval;
         let mut explorer_progress = |explorer_progress: ExplorerProgress| {
@@ -1753,6 +1756,8 @@ impl NetdataRequest {
 #[derive(Debug, Clone)]
 struct LocatedRow {
     file_path: PathBuf,
+    file_id: [u8; 16],
+    entry_offset: NonZeroU64,
     row: ExplorerRow,
 }
 
@@ -1864,19 +1869,21 @@ fn push_source_option(target: &mut Vec<Value>, id: &str, summary: &JournalSource
     }));
 }
 
-fn expand_located_row_payloads(
-    located: &mut LocatedRow,
-    reader_options: ReaderOptions,
-) -> Result<()> {
-    let mut reader = FileReader::open_with_options(&located.file_path, reader_options)?;
-    reader.seek_cursor(&located.row.cursor)?;
-    if !reader.test_cursor(&located.row.cursor)? {
-        return Err(SdkError::InvalidCursor(format!(
-            "selected row cursor is no longer available: {}",
-            located.row.cursor
-        )));
+// Group indices in first-seen order without cloning paths or reordering the page.
+fn rows_by_file(rows: &[LocatedRow]) -> Vec<Vec<usize>> {
+    let mut groups = Vec::new();
+    let mut files = HashMap::new();
+    for (index, located) in rows.iter().enumerate() {
+        if !located.row.payloads.is_empty() {
+            continue;
+        }
+        let group = files.entry(&located.file_path).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[*group].push(index);
     }
-    reader.collect_entry_payloads(&mut located.row.payloads)
+    groups
 }
 
 #[derive(Debug, Default)]
@@ -2183,7 +2190,7 @@ impl CombinedResult {
     fn merge(
         &mut self,
         path: &Path,
-        result: ExplorerResult,
+        selected: CursorRows,
         direction: Direction,
         limit: usize,
     ) -> Result<()> {
@@ -2194,16 +2201,18 @@ impl CombinedResult {
             stats,
             column_fields,
             ..
-        } = result;
+        } = selected.result;
 
         if let Some(histogram) = histogram {
             merge_histogram(&mut self.histogram, histogram)?;
         }
 
         self.merge_stats(stats);
-        for row in rows {
+        for (row, entry_offset) in rows.into_iter().zip(selected.offsets) {
             self.rows.push(LocatedRow {
                 file_path: path.to_path_buf(),
+                file_id: selected.file_id,
+                entry_offset,
                 row,
             });
         }
@@ -2236,35 +2245,50 @@ impl CombinedResult {
         self.stats.rows_returned = self.rows.len() as u64;
     }
 
-    fn expand_row_payloads(&mut self, reader_options: ReaderOptions) {
-        if self.rows.is_empty() {
-            self.stats.rows_returned = 0;
-            return;
-        }
-
-        let mut rows = Vec::with_capacity(self.rows.len());
-        for mut located in self.rows.drain(..) {
-            if !located.row.payloads.is_empty() {
-                rows.push(located);
-                continue;
-            }
-            match expand_located_row_payloads(&mut located, reader_options) {
-                Ok(()) => {
-                    self.stats.returned_row_expansions =
-                        self.stats.returned_row_expansions.saturating_add(1);
-                    rows.push(located);
-                }
+    fn expand_row_payloads(&mut self, mut open: impl FnMut(&Path) -> Result<FileReader>) {
+        let mut errors = BTreeMap::new();
+        for group in rows_by_file(&self.rows) {
+            // Drop this reader (including any staged .zst file) before the next open.
+            let mut reader = match open(&self.rows[group[0]].file_path) {
+                Ok(reader) => reader,
                 Err(err) => {
-                    self.partial = true;
-                    self.file_errors.push(format!(
-                        "{} cursor {}: {err}",
-                        located.file_path.display(),
-                        located.row.cursor
-                    ));
+                    let reason = err.to_string();
+                    errors.extend(group.into_iter().map(|index| (index, reason.clone())));
+                    continue;
+                }
+            };
+            for index in group {
+                let located = &mut self.rows[index];
+                match reader.read_explorer_row_payloads(
+                    located.file_id,
+                    located.entry_offset,
+                    &located.row.cursor,
+                ) {
+                    Ok(payloads) => {
+                        located.row.payloads = payloads;
+                        self.stats.returned_row_expansions =
+                            self.stats.returned_row_expansions.saturating_add(1);
+                    }
+                    Err(err) => {
+                        let reason = match err {
+                            SdkError::NoEntry => "selected row is no longer available".to_string(),
+                            _ => err.to_string(),
+                        };
+                        errors.insert(index, reason);
+                    }
                 }
             }
         }
-        self.rows = rows;
+        // Keep diagnostics in page order, even when files alternate.
+        for (index, reason) in errors {
+            self.partial = true;
+            let located = &self.rows[index];
+            self.file_errors.push(format!(
+                "{} cursor {}: {reason}",
+                located.file_path.display(),
+                located.row.cursor
+            ));
+        }
         self.stats.rows_returned = self.rows.len() as u64;
     }
 
@@ -2851,10 +2875,10 @@ fn collect_column_fields_for_file(
 }
 
 fn record_explore_result(
-    result: Result<(ExplorerResult, Option<ExplorerStopReason>)>,
+    result: Result<(CursorRows, Option<ExplorerStopReason>)>,
     path: &Path,
     combined: &mut CombinedResult,
-) -> Option<(ExplorerResult, Option<ExplorerStopReason>)> {
+) -> Option<(CursorRows, Option<ExplorerStopReason>)> {
     match result {
         Ok(result) => Some(result),
         Err(err) => {
@@ -2890,15 +2914,15 @@ fn finish_explored_file(
     request: &NetdataRequest,
     file: &SelectedJournalFile,
     query: &ExplorerQuery,
-    result: ExplorerResult,
+    selected: CursorRows,
     stop_reason: Option<ExplorerStopReason>,
     combined: &mut CombinedResult,
     files: &[SelectedJournalFile],
     file_index: usize,
     progress: ProgressContext,
 ) -> Result<bool> {
-    update_learned_realtime_delta(options, &file.path, &file.order, &result.stats);
-    combined.merge(&file.path, result, query.direction, request.limit)?;
+    update_learned_realtime_delta(options, &file.path, &file.order, &selected.result.stats);
+    combined.merge(&file.path, selected, query.direction, request.limit)?;
     emit_progress_for_combined(options, combined, progress);
     if request_cancelled(options) {
         combined.partial = true;
@@ -4944,7 +4968,6 @@ mod tests {
     use journal_core::file::{JournalFile, JournalFileOptions, JournalWriter, MmapMut};
     use journal_core::repository::File as RepoFile;
     use std::cell::Cell;
-    use std::collections::HashMap;
     use tempfile::TempDir;
 
     #[derive(Default)]
@@ -5013,6 +5036,187 @@ mod tests {
                 .expect("write entry");
         }
         file.sync().expect("sync journal");
+    }
+
+    const ROW_TIME: u64 = 1_700_000_000_000_000;
+
+    fn row_request() -> Value {
+        json!({"after": 1_700_000_000, "before": 1_700_000_001, "last": 10})
+    }
+
+    fn write_page_journal(path: &Path, file_id: u8, times: &[u64]) {
+        let repo_file = RepoFile::from_path(path).unwrap();
+        let options = JournalFileOptions::new(test_uuid(1), test_uuid(2), test_uuid(3))
+            .with_file_id(test_uuid(file_id))
+            .with_data_hash_table_buckets(64);
+        let mut file = JournalFile::<MmapMut>::create(&repo_file, options).unwrap();
+        let mut writer = JournalWriter::new(&mut file, 1, test_uuid(4)).unwrap();
+        for (index, time) in times.iter().enumerate() {
+            let message = format!("MESSAGE=row-{time}");
+            writer
+                .add_entry(
+                    &mut file,
+                    &[message.as_bytes()],
+                    ROW_TIME + time,
+                    index as u64 + 1,
+                )
+                .unwrap();
+        }
+        file.sync().unwrap();
+    }
+
+    #[test]
+    fn netdata_rows_after_clock_was_set_back() {
+        let dir = TempDir::new().unwrap();
+        let times = [50, 60, 10, 20, 70, 30, 40];
+        write_page_journal(&dir.path().join("clock.journal"), 5, &times);
+
+        let response = run_netdata_contract_request(dir.path(), row_request());
+        let messages = response_column_strings(&response, "MESSAGE");
+        assert_eq!(
+            messages.len(),
+            times.len(),
+            "{}",
+            response["_journal_files"]
+        );
+        assert_eq!(response["partial"], false);
+        assert_eq!(
+            response_column_u64s(&response, "timestamp"),
+            [70, 60, 50, 40, 30, 20, 10].map(|time| ROW_TIME + time)
+        );
+        assert_eq!(
+            messages,
+            [
+                "row-70", "row-60", "row-50", "row-40", "row-30", "row-20", "row-10"
+            ]
+        );
+    }
+
+    #[test]
+    fn netdata_rows_keep_their_places_when_files_change() {
+        let dir = TempDir::new().unwrap();
+        let a = dir.path().join("a.journal");
+        let b = dir.path().join("b.journal");
+        let c = dir.path().join("c.journal");
+        write_page_journal(&a, 5, &[10, 14]);
+        write_page_journal(&b, 6, &[11, 13]);
+        write_page_journal(&c, 7, &[12]);
+        write_page_journal(&dir.path().join("d.journal"), 8, &[9]);
+
+        // The last file finishes after the first three readers have closed.
+        let mut change_files = |progress: NetdataFunctionProgress| {
+            if progress.current_file == 4 && progress.stats.rows_returned == 6 {
+                std::fs::rename(&a, a.with_extension("old")).unwrap();
+                // Same offsets and cursors, different file ID.
+                write_page_journal(&a, 9, &[10, 14]);
+                std::fs::rename(&b, b.with_extension("old")).unwrap();
+                // Same file ID and offsets. Only the first entry still matches.
+                write_page_journal(&b, 6, &[11, 15]);
+                std::fs::remove_file(&c).unwrap();
+            }
+        };
+        let options = NetdataFunctionRunOptions {
+            progress_callback: Some(&mut change_files),
+            ..NetdataFunctionRunOptions::default()
+        };
+        let response = NetdataJournalFunction::systemd_journal_plugin_compatible()
+            .run_directory_request_json_with_options(dir.path(), &row_request(), options)
+            .unwrap();
+
+        assert_eq!(response["partial"], true);
+        assert_eq!(
+            response_column_u64s(&response, "timestamp"),
+            [14, 13, 12, 11, 10, 9].map(|time| ROW_TIME + time)
+        );
+        let column = response_column_index(&response, "MESSAGE");
+        let messages: Vec<_> = response["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row[column].clone())
+            .collect();
+        assert_eq!(
+            Value::Array(messages),
+            json!([null, null, null, "row-11", null, "row-9"])
+        );
+        let stats = &response["_stats"]["sdk_explorer"];
+        assert_eq!(stats["rows_returned"], 6);
+        assert_eq!(stats["returned_row_expansions"], 2);
+        let errors = response["_journal_files"]["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 4);
+        for (error, (file, time)) in errors
+            .iter()
+            .zip([("a", 14), ("b", 13), ("c", 12), ("a", 10)])
+        {
+            let error = error.as_str().unwrap();
+            assert!(
+                error.contains(&format!("{file}.journal cursor ")),
+                "{error}"
+            );
+            assert!(
+                error.contains(&format!(";t={:x};", ROW_TIME + time)),
+                "{error}"
+            );
+            if file != "c" {
+                assert!(
+                    error.ends_with("selected row is no longer available"),
+                    "{error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn netdata_rows_stage_each_selected_file_once() {
+        let dir = TempDir::new().unwrap();
+        let mut combined = CombinedResult::default();
+        let query = ExplorerQuery {
+            field_mode: ExplorerFieldMode::AllValues,
+            direction: Direction::Backward,
+            limit: 6,
+            ..ExplorerQuery::default()
+        };
+        for (name, times) in [("a", [20, 22, 24]), ("b", [21, 23, 25]), ("c", [1, 2, 3])] {
+            let raw = dir.path().join(format!("{name}.journal"));
+            write_page_journal(&raw, 5, &times);
+            let path = raw.with_extension("journal.zst");
+            let compressed = ruzstd::encoding::compress_to_vec(
+                std::fs::read(&raw).unwrap().as_slice(),
+                ruzstd::encoding::CompressionLevel::Fastest,
+            );
+            std::fs::write(&path, compressed).unwrap();
+            let selected = FileReader::open(&path)
+                .unwrap()
+                .explore_with_strategy_cursor_rows_controlled(
+                    &query,
+                    ExplorerStrategy::Compare,
+                    &mut ExplorerControl::new(),
+                )
+                .unwrap();
+            combined
+                .merge(&path, selected, query.direction, query.limit)
+                .unwrap();
+        }
+
+        let mut opened = Vec::new();
+        let mut staged = Vec::<PathBuf>::new();
+        combined.expand_row_payloads(|path| {
+            assert!(staged.iter().all(|temp| !temp.exists()));
+            let reader = FileReader::open(path)?;
+            opened.push(path.file_name().unwrap().to_owned());
+            staged.push(reader.temp_path.clone().unwrap());
+            Ok(reader)
+        });
+        assert!(staged.iter().all(|temp| !temp.exists()));
+        assert_eq!(opened, ["b.journal.zst", "a.journal.zst"]);
+        assert!(!combined.partial);
+        assert_eq!(combined.stats.returned_row_expansions, 6);
+        for (located, time) in combined.rows.iter().zip((20..=25).rev()) {
+            assert_eq!(
+                located.row.payloads,
+                [format!("MESSAGE=row-{time}").into_bytes()]
+            );
+        }
     }
 
     struct NetdataCollectedPages {
@@ -6981,6 +7185,8 @@ mod tests {
     fn test_located_row(realtime_usec: u64) -> LocatedRow {
         LocatedRow {
             file_path: PathBuf::from("test.journal"),
+            file_id: [0; 16],
+            entry_offset: NonZeroU64::MIN,
             row: ExplorerRow {
                 realtime_usec,
                 cursor: String::new(),
@@ -6992,6 +7198,8 @@ mod tests {
     fn test_located_row_in_file(file_path: &str, realtime_usec: u64, cursor: &str) -> LocatedRow {
         LocatedRow {
             file_path: PathBuf::from(file_path),
+            file_id: [0; 16],
+            entry_offset: NonZeroU64::MIN,
             row: ExplorerRow {
                 realtime_usec,
                 cursor: cursor.to_string(),

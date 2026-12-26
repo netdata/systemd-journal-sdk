@@ -228,14 +228,13 @@ type ExplorerRow struct {
 	Payloads     [][]byte
 }
 
-type explorerRowPayloadMode int
-
-const (
-	// explorerRowPayloadExpand returns full payloads for visible rows.
-	explorerRowPayloadExpand explorerRowPayloadMode = iota
-	// explorerRowPayloadCursorOnly returns cursors without row payload expansion.
-	explorerRowPayloadCursorOnly
-)
+// Only Netdata defers expansion. Keep offsets in scan order until the rows
+// are merged, without changing the public ExplorerRow or ExplorerResult.
+type explorerCursorRows struct {
+	ExplorerResult
+	fileID       UUID
+	entryOffsets []uint64
+}
 
 type ExplorerHistogramBucket struct {
 	StartRealtimeUsec uint64
@@ -731,34 +730,40 @@ func (r *Reader) Explore(query ExplorerQuery) (ExplorerResult, error) {
 }
 
 func (r *Reader) ExploreWithStrategy(query ExplorerQuery, strategy ExplorerStrategy) (ExplorerResult, error) {
-	return r.exploreWithPayloadMode(query, strategy, explorerRowPayloadExpand, nil, true)
+	return r.ExploreWithStrategyAndControl(query, strategy, nil)
 }
 
 func (r *Reader) ExploreWithStrategyAndControl(query ExplorerQuery, strategy ExplorerStrategy, control *ExplorerControl) (ExplorerResult, error) {
-	return r.exploreWithPayloadMode(query, strategy, explorerRowPayloadExpand, control, true)
+	return r.explore(query, strategy, control, nil)
 }
 
-func (r *Reader) exploreCursorRows(query ExplorerQuery, strategy ExplorerStrategy, control *ExplorerControl) (ExplorerResult, error) {
-	return r.exploreWithPayloadMode(query, strategy, explorerRowPayloadCursorOnly, control, true)
+func (r *Reader) exploreCursorRows(query ExplorerQuery, strategy ExplorerStrategy, control *ExplorerControl) (explorerCursorRows, error) {
+	var offsets []uint64
+	result, err := r.explore(query, strategy, control, &offsets)
+	if err != nil {
+		return explorerCursorRows{}, err
+	}
+	return explorerCursorRows{ExplorerResult: result, fileID: r.header.fileID, entryOffsets: offsets}, nil
 }
 
-func (r *Reader) exploreWithPayloadMode(query ExplorerQuery, strategy ExplorerStrategy, rowPayloadMode explorerRowPayloadMode, control *ExplorerControl, rejectDebug bool) (ExplorerResult, error) {
-	if rejectDebug && query.DebugCollectColumnFieldsByRowTraversal {
+// A non-nil rowOffsets collects ENTRY positions instead of expanding payloads.
+func (r *Reader) explore(query ExplorerQuery, strategy ExplorerStrategy, control *ExplorerControl, rowOffsets *[]uint64) (ExplorerResult, error) {
+	if query.DebugCollectColumnFieldsByRowTraversal {
 		return ExplorerResult{}, errExplorerDebugDisabled
 	}
 	switch strategy {
 	case ExplorerStrategyTraversal:
-		return r.exploreTraversal(query, rowPayloadMode, control)
+		return r.exploreTraversal(query, rowOffsets, control)
 	case ExplorerStrategyIndex:
-		return r.exploreIndexed(query, rowPayloadMode, control)
+		return r.exploreIndexed(query, rowOffsets, control)
 	case ExplorerStrategyCompare:
-		return r.exploreCompare(query, rowPayloadMode)
+		return r.exploreCompare(query, rowOffsets)
 	default:
 		return ExplorerResult{}, fmt.Errorf("%w: unsupported explorer strategy %d", ErrUnsupported, strategy)
 	}
 }
 
-func (r *Reader) exploreTraversal(query ExplorerQuery, rowPayloadMode explorerRowPayloadMode, control *ExplorerControl) (ExplorerResult, error) {
+func (r *Reader) exploreTraversal(query ExplorerQuery, rowOffsets *[]uint64, control *ExplorerControl) (ExplorerResult, error) {
 	if err := validateExplorerQuery(query); err != nil {
 		return ExplorerResult{}, err
 	}
@@ -768,12 +773,12 @@ func (r *Reader) exploreTraversal(query ExplorerQuery, rowPayloadMode explorerRo
 	}
 	groups := facetPassGroups(query)
 	if canRunCombinedExplorerPass(groups) {
-		if err := r.exploreTraversalCombined(query, groups, rowPayloadMode, control, &result); err != nil {
+		if err := r.exploreTraversalCombined(query, groups, rowOffsets, control, &result); err != nil {
 			return ExplorerResult{}, err
 		}
 		return result, nil
 	}
-	if err := r.exploreTraversalMain(query, rowPayloadMode, control, &result); err != nil {
+	if err := r.exploreTraversalMain(query, rowOffsets, control, &result); err != nil {
 		return ExplorerResult{}, err
 	}
 	if err := r.exploreTraversalFacetGroups(query, groups, control, &result); err != nil {
@@ -782,7 +787,7 @@ func (r *Reader) exploreTraversal(query ExplorerQuery, rowPayloadMode explorerRo
 	return result, nil
 }
 
-func (r *Reader) exploreTraversalCombined(query ExplorerQuery, groups []facetPassGroup, rowPayloadMode explorerRowPayloadMode, control *ExplorerControl, result *ExplorerResult) error {
+func (r *Reader) exploreTraversalCombined(query ExplorerQuery, groups []facetPassGroup, rowOffsets *[]uint64, control *ExplorerControl, result *ExplorerResult) error {
 	indices := combinedFacetIndices(groups)
 	if !queryNeedsMainPass(query) && len(indices) == 0 {
 		return nil
@@ -792,7 +797,7 @@ func (r *Reader) exploreTraversalCombined(query ExplorerQuery, groups []facetPas
 		return err
 	}
 	acc := newExplorerAccumulator(query, indices, result.Histogram)
-	if err := r.scanExplorerCombined(query, candidates, acc, result, len(indices) != 0, rowPayloadMode, control); err != nil {
+	if err := r.scanExplorerCombined(query, candidates, acc, result, len(indices) != 0, rowOffsets, control); err != nil {
 		return err
 	}
 	acc.finishFacets(result)
@@ -800,7 +805,7 @@ func (r *Reader) exploreTraversalCombined(query ExplorerQuery, groups []facetPas
 	return nil
 }
 
-func (r *Reader) exploreTraversalMain(query ExplorerQuery, rowPayloadMode explorerRowPayloadMode, control *ExplorerControl, result *ExplorerResult) error {
+func (r *Reader) exploreTraversalMain(query ExplorerQuery, rowOffsets *[]uint64, control *ExplorerControl, result *ExplorerResult) error {
 	if !queryNeedsMainPass(query) {
 		return nil
 	}
@@ -809,7 +814,7 @@ func (r *Reader) exploreTraversalMain(query ExplorerQuery, rowPayloadMode explor
 		return err
 	}
 	acc := newExplorerAccumulator(query, nil, result.Histogram)
-	if err := r.scanExplorerMain(query, candidates, acc, result, rowPayloadMode, control); err != nil {
+	if err := r.scanExplorerMain(query, candidates, acc, result, rowOffsets, control); err != nil {
 		return err
 	}
 	acc.finishHistogram(result.Histogram)
@@ -841,16 +846,20 @@ func (r *Reader) exploreTraversalFacetGroup(query ExplorerQuery, group facetPass
 	return nil
 }
 
-func (r *Reader) exploreCompare(query ExplorerQuery, rowPayloadMode explorerRowPayloadMode) (ExplorerResult, error) {
+func (r *Reader) exploreCompare(query ExplorerQuery, rowOffsets *[]uint64) (ExplorerResult, error) {
 	started := time.Now()
-	traversal, err := r.exploreTraversal(query, rowPayloadMode, nil)
+	traversal, err := r.exploreTraversal(query, rowOffsets, nil)
 	if err != nil {
 		return ExplorerResult{}, err
 	}
 	traversalDuration := time.Since(started)
 
+	// Compare returns the indexed rows. Reuse the traversal buffer for their offsets.
+	if rowOffsets != nil {
+		*rowOffsets = (*rowOffsets)[:0]
+	}
 	started = time.Now()
-	indexed, err := r.exploreIndexed(query, rowPayloadMode, nil)
+	indexed, err := r.exploreIndexed(query, rowOffsets, nil)
 	if err != nil {
 		return ExplorerResult{}, err
 	}
@@ -868,7 +877,7 @@ func (r *Reader) exploreCompare(query ExplorerQuery, rowPayloadMode explorerRowP
 	return indexed, nil
 }
 
-func (r *Reader) exploreIndexed(query ExplorerQuery, rowPayloadMode explorerRowPayloadMode, control *ExplorerControl) (ExplorerResult, error) {
+func (r *Reader) exploreIndexed(query ExplorerQuery, rowOffsets *[]uint64, control *ExplorerControl) (ExplorerResult, error) {
 	if err := validateExplorerQuery(query); err != nil {
 		return ExplorerResult{}, err
 	}
@@ -879,7 +888,7 @@ func (r *Reader) exploreIndexed(query ExplorerQuery, rowPayloadMode explorerRowP
 	if err != nil {
 		return ExplorerResult{}, err
 	}
-	if err := r.exploreIndexedRows(query, rowPayloadMode, control, &result); err != nil {
+	if err := r.exploreIndexedRows(query, rowOffsets, control, &result); err != nil {
 		return ExplorerResult{}, err
 	}
 	if err := r.exploreIndexedFacets(query, control, &result); err != nil {
@@ -891,7 +900,7 @@ func (r *Reader) exploreIndexed(query ExplorerQuery, rowPayloadMode explorerRowP
 	return result, nil
 }
 
-func (r *Reader) exploreIndexedRows(query ExplorerQuery, rowPayloadMode explorerRowPayloadMode, control *ExplorerControl, result *ExplorerResult) error {
+func (r *Reader) exploreIndexedRows(query ExplorerQuery, rowOffsets *[]uint64, control *ExplorerControl, result *ExplorerResult) error {
 	if query.Limit == 0 {
 		return nil
 	}
@@ -903,7 +912,7 @@ func (r *Reader) exploreIndexedRows(query ExplorerQuery, rowPayloadMode explorer
 		return err
 	}
 	acc := newExplorerAccumulator(rowQuery, nil, nil)
-	return r.scanExplorerMain(rowQuery, candidates, acc, result, rowPayloadMode, control)
+	return r.scanExplorerMain(rowQuery, candidates, acc, result, rowOffsets, control)
 }
 
 func (r *Reader) exploreIndexedFacets(query ExplorerQuery, control *ExplorerControl, result *ExplorerResult) error {
@@ -1813,7 +1822,7 @@ func (a *explorerAccumulator) finishHistogram(histogram *ExplorerHistogram) {
 	}
 }
 
-func (r *Reader) scanExplorerMain(query ExplorerQuery, candidates explorerCandidateSet, acc *explorerAccumulator, result *ExplorerResult, rowPayloadMode explorerRowPayloadMode, control *ExplorerControl) error {
+func (r *Reader) scanExplorerMain(query ExplorerQuery, candidates explorerCandidateSet, acc *explorerAccumulator, result *ExplorerResult, rowOffsets *[]uint64, control *ExplorerControl) error {
 	if err := r.seekForExplorer(query); err != nil {
 		return err
 	}
@@ -1847,7 +1856,7 @@ func (r *Reader) scanExplorerMain(query ExplorerQuery, candidates explorerCandid
 			acc.applyValue(valueIndex, &effective, &result.Stats)
 		}
 		acc.finishHistogramRow(rowID, effective, &result.Stats)
-		if err := r.pushExplorerRowIfWanted(query, result, rowPayloadMode, pageTime); err != nil {
+		if err := r.pushExplorerRowIfWanted(query, result, rowOffsets, pageTime); err != nil {
 			return err
 		}
 		if shouldStopWhenRowsFull(query, result.Rows, pageTime, result.Stats.RowsMatched) {
@@ -1858,7 +1867,7 @@ func (r *Reader) scanExplorerMain(query ExplorerQuery, candidates explorerCandid
 	return nil
 }
 
-func (r *Reader) scanExplorerCombined(query ExplorerQuery, candidates explorerCandidateSet, acc *explorerAccumulator, result *ExplorerResult, includeFacets bool, rowPayloadMode explorerRowPayloadMode, control *ExplorerControl) error {
+func (r *Reader) scanExplorerCombined(query ExplorerQuery, candidates explorerCandidateSet, acc *explorerAccumulator, result *ExplorerResult, includeFacets bool, rowOffsets *[]uint64, control *ExplorerControl) error {
 	if err := r.seekForExplorer(query); err != nil {
 		return err
 	}
@@ -1894,7 +1903,7 @@ func (r *Reader) scanExplorerCombined(query ExplorerQuery, candidates explorerCa
 		recordLastRealtime(&result.Stats, frame.commitRealtime)
 		pageTime := control.pageTime(effective, frame.commitRealtime)
 		stopAfterMatched := finishCombinedExplorerRow(query, mode, acc, result, rowID, effective, pageTime, deferred, control)
-		if err := r.pushExplorerRowIfWanted(query, result, rowPayloadMode, pageTime); err != nil {
+		if err := r.pushExplorerRowIfWanted(query, result, rowOffsets, pageTime); err != nil {
 			return err
 		}
 		if stopAfterMatched || shouldStopWhenRowsFull(query, result.Rows, pageTime, result.Stats.RowsMatched) {
@@ -2265,11 +2274,11 @@ func acceptedEffectiveRealtime(query ExplorerQuery, scan rowScan, commitRealtime
 	return effective, timestampInRange(query, effective) && !rowRejectedByFTS(query, scan)
 }
 
-func (r *Reader) pushExplorerRowIfWanted(query ExplorerQuery, result *ExplorerResult, rowPayloadMode explorerRowPayloadMode, effectiveRealtime uint64) error {
+func (r *Reader) pushExplorerRowIfWanted(query ExplorerQuery, result *ExplorerResult, rowOffsets *[]uint64, effectiveRealtime uint64) error {
 	if !rowWithinAnchor(query, effectiveRealtime) || len(result.Rows) >= query.Limit {
 		return nil
 	}
-	row, err := r.currentExplorerRow(effectiveRealtime, &result.Stats, rowPayloadMode)
+	row, err := r.currentExplorerRow(effectiveRealtime, &result.Stats, rowOffsets)
 	if err != nil {
 		return err
 	}
@@ -2277,20 +2286,26 @@ func (r *Reader) pushExplorerRowIfWanted(query ExplorerQuery, result *ExplorerRe
 	return nil
 }
 
-func (r *Reader) currentExplorerRow(realtimeUsec uint64, stats *ExplorerStats, rowPayloadMode explorerRowPayloadMode) (ExplorerRow, error) {
+func (r *Reader) currentExplorerRow(realtimeUsec uint64, stats *ExplorerStats, rowOffsets *[]uint64) (ExplorerRow, error) {
 	cursor, err := r.GetCursor()
 	if err != nil {
 		return ExplorerRow{}, err
 	}
-	var payloads [][]byte
-	if rowPayloadMode == explorerRowPayloadExpand {
-		payloads, err = r.CollectEntryPayloads()
+	row := ExplorerRow{RealtimeUsec: realtimeUsec, Cursor: cursor}
+	if rowOffsets != nil {
+		offset, err := r.currentEntryOffset()
 		if err != nil {
 			return ExplorerRow{}, err
 		}
-		stats.ReturnedRowExpansions++
+		*rowOffsets = append(*rowOffsets, offset)
+		return row, nil
 	}
-	return ExplorerRow{RealtimeUsec: realtimeUsec, Cursor: cursor, Payloads: payloads}, nil
+	row.Payloads, err = r.CollectEntryPayloads()
+	if err != nil {
+		return ExplorerRow{}, err
+	}
+	stats.ReturnedRowExpansions++
+	return row, nil
 }
 
 func (r *Reader) seekForExplorer(query ExplorerQuery) error {

@@ -703,6 +703,42 @@ func TestExplorerIndexCursorRowsDeferPayloadExpansion(t *testing.T) {
 	}
 }
 
+func TestExplorerCompareCursorRowsKeepIndexedOffsets(t *testing.T) {
+	path := createExplorerRawJournal(t, []explorerTestEntry{
+		{realtime: 1_000, payloads: [][]byte{[]byte("MESSAGE=first")}},
+		{realtime: 2_000, payloads: [][]byte{[]byte("MESSAGE=second")}},
+		{realtime: 3_000, payloads: [][]byte{[]byte("MESSAGE=third")}},
+	})
+	reader := mustOpenReaderFile(t, path)
+	defer reader.Close()
+
+	query := DefaultExplorerQuery()
+	query.FieldMode = ExplorerFieldModeAllValues
+	query.UseSourceRealtime = false
+	query.Direction = DirectionBackward
+	query.Limit = 2
+	selected, err := reader.exploreCursorRows(query, ExplorerStrategyCompare, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(selected.entryOffsets) != len(selected.Rows) {
+		t.Fatalf("got %d entry offsets for %d rows", len(selected.entryOffsets), len(selected.Rows))
+	}
+	combined := newNetdataCombinedResult()
+	if err := combined.merge(path, selected, query.Direction, query.Limit); err != nil {
+		t.Fatal(err)
+	}
+	combined.expandRowPayloads(DefaultReaderOptions())
+	if combined.Partial || len(combined.Rows) != 2 || combined.Stats.ReturnedRowExpansions != 2 {
+		t.Fatalf("rows = %d, expansions = %d, errors = %v", len(combined.Rows), combined.Stats.ReturnedRowExpansions, combined.FileErrors)
+	}
+	for i, want := range []string{"MESSAGE=third", "MESSAGE=second"} {
+		if got := combined.Rows[i].Row.Payloads; len(got) != 1 || string(got[0]) != want {
+			t.Errorf("row %d payloads = %q, want %q", i, got, want)
+		}
+	}
+}
+
 func TestExplorerIndexStrategyMatchesTraversalForAllValues(t *testing.T) {
 	path := createExplorerRawJournal(t, []explorerTestEntry{
 		{realtime: 1_000, payloads: [][]byte{[]byte("SERVICE=a"), []byte("PRIORITY=3"), []byte("TAG=x")}},
