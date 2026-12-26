@@ -78,9 +78,6 @@ None.
 - SOW-0125 - Netdata Filter Operators Gap Analysis: feature analysis; needs
   semantic decisions before implementation.
 - SOW-0162 - Publishable C Reader Crate: new, 2026-10-31.
-- SOW-0190 - v0.12.0 Publication: open; activates after the SOW-0189
-  preparation PR merges. Publishes the crates, pushes the paired tags and
-  covers the Netdata update, including netflow `Archived` handling.
 - SOW-0164 - Netdata SDK-Exclusive Adoption And Vendored Journal Removal:
   supersedes SOW-0049 and SOW-0050. libsystemd stays where available; the SDK
   replaces the vendored reader, with verified feature parity (2026-11-03).
@@ -118,6 +115,11 @@ None.
   2026-12-25. Go opens each file once during page expansion. Keeping row
   locations private restores three-value `ExplorerRow` literals. SOW-0192
   completed the Rust follow-up.
+
+- SOW-0190 - v0.12.0 Publication: completed 2026-12-24. Release run
+  51598418663 published all eight crates; annotated `v0.12.0` and `go/v0.12.0`
+  peel to `9815f1d4e417`; `verify-go` and the Netdata consumer check passed
+  against the published versions.
 
 - SOW-0189 - v0.12.0 Release Preparation: completed 2026-12-24 in the release
   PR. Versions, install examples and upgrade notes for the SOW-0188 full-disk
