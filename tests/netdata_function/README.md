@@ -203,3 +203,30 @@ against it.
 
 Sanitized reports should be written under `.local/`. Do not commit raw plugin
 or SDK JSON generated from real journal data.
+
+## Ordered-journal paging benchmarks
+
+Run the following from the repository root.
+
+```sh
+(cd go && go test -run '^$' -bench '^BenchmarkNetdataOrderedForwardOverlap$' -benchmem ./journal)
+(cd rust && cargo test --release --locked -p systemd-journal-sdk benchmark_netdata_ordered_forward_overlap -- --ignored --nocapture --test-threads=1)
+```
+
+Both benchmarks use the public ordered-journal option with caller state.
+The first file fills a 200-row forward page. The middle file starts too
+late. Two layouts exercise different reasons to stop scanning the last file.
+
+- In `unfiltered`, `all_hits` and `no_tail_hits`, one entry precedes the
+  page and 1,000 or 100,000 entries follow the page boundary. Only the
+  first entry can contribute. All three cases examine 201 rows.
+- In `full_batch_before_misses`, 200 earlier hits replace the page. The
+  next 1,000 or 100,000 entries miss the search but fall inside the old
+  boundary. The last entry keeps the file last in traversal order. The
+  two full batches need only 400 examined rows.
+
+Each case checks all returned timestamps and reports examined rows. The
+counter excludes reading the first header beyond the bound, opening files
+and preparing indexes. Go reports allocations per request. Rust reports
+the median of 21 requests after a warm-up. Fixture creation is outside
+the timed interval in both languages.

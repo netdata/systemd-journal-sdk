@@ -307,6 +307,7 @@ pub struct ExplorerProgress {
 }
 
 pub struct ExplorerControl<'a> {
+    pub(crate) stop_at_batch_limit: bool,
     pub(crate) observed_window: Option<(Option<u64>, Option<u64>)>,
     deadline: Option<Instant>,
     cancellation: Option<&'a dyn Fn() -> bool>,
@@ -326,6 +327,7 @@ impl<'a> ExplorerControl<'a> {
         let now = Instant::now();
         Self {
             observed_window: None,
+            stop_at_batch_limit: false,
             deadline: None,
             cancellation: None,
             progress: None,
@@ -1639,7 +1641,7 @@ impl FileReader {
         result: &mut ExplorerResult,
         row_payload_mode: &mut ExplorerRowPayloadMode<'_>,
         scanned: MainScannedRow<'_>,
-        control: Option<&mut ExplorerControl<'_>>,
+        mut control: Option<&mut ExplorerControl<'_>>,
     ) -> Result<bool> {
         let page_time = scanned.page_time(control.as_deref());
         if query.debug_collect_column_fields_by_row_traversal {
@@ -1648,6 +1650,7 @@ impl FileReader {
         record_last_realtime(&mut result.stats, scanned.commit_realtime);
         result.stats.rows_matched = result.stats.rows_matched.saturating_add(1);
         let stop_after_matched_row = control
+            .as_deref_mut()
             .is_some_and(|control| control.emit_matched_row(page_time, result.stats.rows_matched));
         for value_index in scanned.deferred_values {
             accumulator.apply_value(
@@ -1663,12 +1666,7 @@ impl FileReader {
         );
         self.push_explorer_row_if_wanted(query, result, row_payload_mode, page_time)?;
         Ok(stop_after_matched_row
-            || should_stop_when_rows_full(
-                query,
-                &result.rows,
-                page_time,
-                result.stats.rows_matched,
-            ))
+            || should_stop_when_rows_full(query, result, page_time, control.as_deref()))
     }
 
     fn sampling_state_for_combined(
@@ -1790,15 +1788,19 @@ impl FileReader {
         row_payload_mode: &mut ExplorerRowPayloadMode<'_>,
         mode: CombinedScanMode,
         scanned: MainScannedRow<'_>,
-        control: Option<&mut ExplorerControl<'_>>,
+        mut control: Option<&mut ExplorerControl<'_>>,
     ) -> Result<bool> {
         let page_time = scanned.page_time(control.as_deref());
         if query.debug_collect_column_fields_by_row_traversal {
             result.column_fields.extend(scanned.scan.column_fields);
         }
         record_last_realtime(&mut result.stats, scanned.commit_realtime);
-        let stop_after_matched_row =
-            update_combined_matched_stats(&mut result.stats, mode, page_time, control);
+        let stop_after_matched_row = update_combined_matched_stats(
+            &mut result.stats,
+            mode,
+            page_time,
+            control.as_deref_mut(),
+        );
         let value_realtime = query
             .histogram
             .is_some()
@@ -1818,12 +1820,7 @@ impl FileReader {
         }
         self.push_explorer_row_if_wanted(query, result, row_payload_mode, page_time)?;
         Ok(stop_after_matched_row
-            || should_stop_when_rows_full(
-                query,
-                &result.rows,
-                page_time,
-                result.stats.rows_matched,
-            ))
+            || should_stop_when_rows_full(query, result, page_time, control.as_deref()))
     }
 
     fn scan_explorer_main(
@@ -3035,13 +3032,18 @@ fn update_combined_matched_stats(
 
 fn should_stop_when_rows_full(
     query: &ExplorerQuery,
-    rows: &[ExplorerRow],
+    result: &ExplorerResult,
     effective_realtime: u64,
-    rows_matched: u64,
+    control: Option<&ExplorerControl<'_>>,
 ) -> bool {
+    let rows = &result.rows;
     if !query.stop_when_rows_full || query.limit == 0 || rows.len() < query.limit {
         return false;
     }
+    if control.is_some_and(|c| c.stop_at_batch_limit) {
+        return true;
+    }
+    let rows_matched = result.stats.rows_matched;
     let every = query.stop_when_rows_full_check_every.max(1);
     if rows_matched == 0 || rows_matched % every != 0 {
         return false;

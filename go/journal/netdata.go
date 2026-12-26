@@ -267,22 +267,40 @@ type NetdataJournalFunction struct {
 	Profile NetdataFunctionProfile
 }
 
+type netdataPagingMode uint8
+
+const (
+	netdataPagingObserved netdataPagingMode = iota + 1
+	netdataPagingOrdered
+)
+
 // NetdataJournalQuery runs Logs queries with the selected paging semantics.
 // Config and Profile remain independently configurable through the embedded function.
 type NetdataJournalQuery struct {
 	NetdataJournalFunction
-	observedTimePaging bool
+	paging netdataPagingMode
 }
 
 // WithObservedTimePaging selects the original event time for incident windows
 // and uses journal realtime for exclusive page anchors. Use it with one Log
 // chain whose journal timestamps are unique across all selected files.
 func (f NetdataJournalFunction) WithObservedTimePaging() NetdataJournalQuery {
-	return NetdataJournalQuery{NetdataJournalFunction: f, observedTimePaging: true}
+	return NetdataJournalQuery{NetdataJournalFunction: f, paging: netdataPagingObserved}
+}
+
+// WithOrderedJournalPaging pages forward across overlapping application logs.
+// In each file journal realtime must strictly increase and must equal the
+// effective timestamp (no earlier _SOURCE_REALTIME_TIMESTAMP). Different
+// files may share timestamps. If caller state supplies MsgFirstRealtimeUsec,
+// it must be at or before the file's first journal timestamp. Leave it nil
+// to use the journal header. The SDK trusts these guarantees without scanning.
+// Only forward data-only queries without delta or tail change.
+func (f NetdataJournalFunction) WithOrderedJournalPaging() NetdataJournalQuery {
+	return NetdataJournalQuery{NetdataJournalFunction: f, paging: netdataPagingOrdered}
 }
 
 func (f NetdataJournalQuery) paginationColumn() string {
-	if f.observedTimePaging {
+	if f.paging == netdataPagingObserved {
 		return "journal_timestamp"
 	}
 	return "timestamp"
@@ -407,7 +425,7 @@ func (f NetdataJournalQuery) RunDirectoryRequestJSONWithOptions(directory string
 	if options.ProgressInterval == 0 {
 		options.ProgressInterval = defaultExplorerProgressInterval()
 	}
-	parsed, err := parseNetdataRequestMode(request, f.Config, f.observedTimePaging)
+	parsed, err := parseNetdataRequestMode(request, f.Config, f.paging == netdataPagingObserved)
 	if err != nil {
 		return nil, err
 	}
@@ -1011,7 +1029,7 @@ func (w *netdataPageWindow) canStopDeltaFile(realtimeUsec, slackUsec uint64) boo
 	}
 }
 
-func (f NetdataJournalFunction) exploreFiles(files []netdataSelectedJournalFile, request netdataRequest, deadline *time.Time, options NetdataFunctionRunOptions) (netdataCombinedResult, error) {
+func (f NetdataJournalQuery) exploreFiles(files []netdataSelectedJournalFile, request netdataRequest, deadline *time.Time, options NetdataFunctionRunOptions) (netdataCombinedResult, error) {
 	query := request.toExplorerQuery(uint64(len(files)), nil, netdataJournalRealtimeDeltaDefault)
 	combined := newNetdataCombinedResult()
 	pageWindow := newNetdataPageWindow(request)
@@ -1019,15 +1037,26 @@ func (f NetdataJournalFunction) exploreFiles(files []netdataSelectedJournalFile,
 	samplingState := newExplorerSamplingState(query, histogramBucketCountForNetdataQuery(query))
 	started := time.Now()
 	totalFiles := len(files)
+	orderedForward := f.paging == netdataPagingOrdered && request.Direction == DirectionForward &&
+		request.DataOnly && !request.Delta && !request.Tail
 
 	for index, file := range files {
 		if shouldStopBeforeFile(&combined, deadline, options) {
 			break
 		}
+		// Files sort by last entry. A late start excludes only this file.
+		// Strict order within a file leaves the merged edge unadjusted.
+		var pageEnd *uint64
+		if orderedForward && len(combined.Rows) >= request.Limit {
+			pageEnd = &combined.Rows[request.Limit-1].Row.RealtimeUsec
+			if file.Order.MsgFirstRealtimeUsec > *pageEnd {
+				continue
+			}
+		}
 		progress := netdataProgressContext{CurrentFile: index + 1, TotalFiles: totalFiles, Started: started}
 		reader, ok := f.openExplorerFile(file.Path, options, progress, &combined)
 		if ok {
-			stop, err := f.exploreSelectedFile(reader, file, progress, request, deadline, options, pageWindow, samplingState, &combined)
+			stop, err := f.exploreSelectedFile(reader, file, progress, request, orderedForward, pageEnd, deadline, options, pageWindow, samplingState, &combined)
 			if err != nil {
 				return combined, err
 			}
@@ -1035,7 +1064,7 @@ func (f NetdataJournalFunction) exploreFiles(files []netdataSelectedJournalFile,
 				break
 			}
 		}
-		if canStopNetdataFileLoop(combined, request, files, index+1) {
+		if !orderedForward && canStopNetdataFileLoop(combined, request, files, index+1) {
 			break
 		}
 	}
@@ -1047,7 +1076,7 @@ func (f NetdataJournalFunction) exploreFiles(files []netdataSelectedJournalFile,
 
 func (f NetdataJournalFunction) exploreSelectedFile(
 	reader *Reader, file netdataSelectedJournalFile, progress netdataProgressContext,
-	request netdataRequest, deadline *time.Time, options NetdataFunctionRunOptions,
+	request netdataRequest, orderedForward bool, pageEnd *uint64, deadline *time.Time, options NetdataFunctionRunOptions,
 	pageWindow *netdataPageWindow, samplingState *explorerSamplingState, combined *netdataCombinedResult,
 ) (bool, error) {
 	closed := false
@@ -1058,7 +1087,15 @@ func (f NetdataJournalFunction) exploreSelectedFile(
 	}()
 	f.addExplorerColumnFields(file.Path, request, reader, combined)
 	fileQuery := request.fileQuery(progress.TotalFiles, reader.Header(), file.Order)
+	if pageEnd != nil {
+		// The retained edge is inside the request window. Include cross-file ties.
+		fileQuery.BeforeRealtimeUsec = pageEnd
+		fileQuery.RealtimeSlackUsec = 0
+		fileQuery.UseSourceRealtime = false
+	}
 	control := configureNetdataExplorerControl(request, file.Order, deadline, options, progress, pageWindow, samplingState, combined)
+	// In strict order, later rows in this file cannot displace or tie a full batch.
+	control.stopAtBatchLimit = orderedForward
 	result, err := reader.exploreCursorRows(fileQuery, f.Config.ExplorerStrategy, control)
 	stopReason := control.StopReason()
 	closeErr := reader.Close()
@@ -1549,7 +1586,7 @@ func (f NetdataJournalQuery) queryResponseArtifacts(request netdataRequest, anno
 
 func (f NetdataJournalQuery) buildColumns(request netdataRequest, reportableFacetFields []string, combined netdataCombinedResult) netdataColumns {
 	order := []string{"timestamp", "rowOptions"}
-	if f.observedTimePaging {
+	if f.paging == netdataPagingObserved {
 		order = append(order, f.paginationColumn())
 	}
 	pushUniqueMany(&order, f.Config.DefaultViewKeys)
@@ -1589,7 +1626,7 @@ func (f NetdataJournalQuery) buildColumns(request netdataRequest, reportableFace
 	columnMap := make(map[string]any, len(order))
 	for index, key := range order {
 		metadata := columnMetadata(key, index)
-		if f.observedTimePaging && (key == "timestamp" || key == f.paginationColumn()) {
+		if f.paging == netdataPagingObserved && (key == "timestamp" || key == f.paginationColumn()) {
 			metadata["unique_key"] = key == f.paginationColumn()
 			if key == f.paginationColumn() {
 				metadata["type"] = "integer"
@@ -1617,14 +1654,14 @@ func (f NetdataJournalQuery) buildDataRows(context *DisplayContext, columnOrder 
 			switch column {
 			case "timestamp":
 				value = located.Row.RealtimeUsec
-				if f.observedTimePaging {
+				if f.paging == netdataPagingObserved {
 					source, _ := firstFieldValue(fields, "_SOURCE_REALTIME_TIMESTAMP")
 					value = effectiveRealtimeFromScan(parseSourceRealtime(source), located.Row.RealtimeUsec)
 				}
 			case "rowOptions":
 				value = f.Profile.RowOptions(fields)
 			default:
-				if f.observedTimePaging && column == f.paginationColumn() {
+				if f.paging == netdataPagingObserved && column == f.paginationColumn() {
 					value = located.Row.RealtimeUsec
 				} else if fieldValue, ok := firstFieldValue(fields, column); ok {
 					value = f.Profile.FieldDisplayValue(context, DisplayScopeData, column, fieldValue)

@@ -1,6 +1,6 @@
 # SOW Status
 
-Last updated: 2026-12-25
+Last updated: 2026-12-26
 
 This root file is a short convenience index. The canonical detailed SOW ledger
 is `.agents/sow/SOW-status.md`; if summaries differ, the canonical ledger wins.
@@ -11,6 +11,8 @@ None.
 
 ## Pending
 
+- SOW-0197 - Sparse forward searches in overlapping generic journals, from SOW-0193.
+- SOW-0196 - Equal timestamps beyond the per-file page limit, from SOW-0193.
 - SOW-0190 - v0.12.0 Publication: open; activates after the SOW-0189 PR merges.
 - SOW-0160 - Go XZ Reader Dictionary Allocation: open, not activated. Analysis
   done; the cost is the Go writer's 8 MiB declared XZ dictionary. No redesign
@@ -28,6 +30,9 @@ None.
 
 ## Done
 
+- `SOW-0193-20261225-forward-page-file-order.md` - completed.
+  Go and Rust offer ordered-journal paging for overlapping application logs
+  and stop each ordered forward scan once its batch fills.
 - `SOW-0192-20261225-rust-one-open-per-file.md` - completed.
   Rust expands a page with one open per file and retains unavailable rows.
 

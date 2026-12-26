@@ -298,6 +298,8 @@ type ExplorerControl struct {
 	lastProgress   time.Time
 	nextCheckRows  uint64
 	stopReason     ExplorerStopReason
+
+	stopAtBatchLimit bool
 }
 
 func NewExplorerControl() *ExplorerControl {
@@ -1859,7 +1861,7 @@ func (r *Reader) scanExplorerMain(query ExplorerQuery, candidates explorerCandid
 		if err := r.pushExplorerRowIfWanted(query, result, rowOffsets, pageTime); err != nil {
 			return err
 		}
-		if shouldStopWhenRowsFull(query, result.Rows, pageTime, result.Stats.RowsMatched) {
+		if shouldStopWhenRowsFull(query, result, pageTime, control) {
 			break
 		}
 	}
@@ -1906,7 +1908,7 @@ func (r *Reader) scanExplorerCombined(query ExplorerQuery, candidates explorerCa
 		if err := r.pushExplorerRowIfWanted(query, result, rowOffsets, pageTime); err != nil {
 			return err
 		}
-		if stopAfterMatched || shouldStopWhenRowsFull(query, result.Rows, pageTime, result.Stats.RowsMatched) {
+		if stopAfterMatched || shouldStopWhenRowsFull(query, result, pageTime, control) {
 			break
 		}
 	}
@@ -2811,10 +2813,15 @@ func rowCandidateToKeep(query ExplorerQuery, rows []ExplorerRow, realtimeUsec ui
 	return realtimeUsec <= newest
 }
 
-func shouldStopWhenRowsFull(query ExplorerQuery, rows []ExplorerRow, effectiveRealtime, rowsMatched uint64) bool {
+func shouldStopWhenRowsFull(query ExplorerQuery, result *ExplorerResult, effectiveRealtime uint64, control *ExplorerControl) bool {
+	rows := result.Rows
 	if !query.StopWhenRowsFull || query.Limit == 0 || len(rows) < query.Limit {
 		return false
 	}
+	if control != nil && control.stopAtBatchLimit {
+		return true
+	}
+	rowsMatched := result.Stats.RowsMatched
 	every := query.StopWhenRowsFullEvery
 	if every == 0 {
 		every = 1

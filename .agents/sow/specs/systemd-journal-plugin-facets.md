@@ -477,6 +477,32 @@ that the SDK no longer mutates row timestamps before range/anchor filtering,
 no longer mutates duplicate timestamps across files, and no longer relies on
 per-file exclusive anchor semantics for non-tail backward queries.
 
+### Ordered application journals
+
+Go `WithOrderedJournalPaging()` and Rust `with_ordered_journal_paging()`
+select an alternative to the default and observed-time modes. The caller
+guarantees strictly increasing journal realtime in each selected file and
+effective timestamps equal to journal realtime. Caller state can override
+the header's first timestamp with Go `MsgFirstRealtimeUsec` or Rust
+`msg_first_realtime_usec`. Supply a lower bound on the actual first entry
+or leave the field unset. The SDK does no validation scan. Separate files
+can overlap and have equal timestamps.
+
+Only forward `data_only` requests without `delta` or `tail` change. The
+default loop can miss rows by stopping on the next file's start even
+though the files sort by end time. Ordered paging retains that sort and
+checks the remaining files individually. Once the page fills, the row at
+the effective limit supplies the inclusive upper bound for the next file.
+This bound is inside the request window and can only move earlier. Skip a
+file whose known start is strictly later. Otherwise scan through the bound
+with zero slack using Explorer's commit-time check before full-text search.
+In every file, including the first, stop as soon as the per-file result
+retains the requested limit. A match excluded by the anchor does not count.
+Strict order rules out a later tie in that file. Keep checking other files
+against the merged edge. Preserve the request's lower bound, exclusive
+anchor, cross-file ties, timestamp display and pagination column. File
+counts and scan statistics reflect the files and rows actually examined.
+
 ## File Selection And Traversal Order
 
 The plugin queries one journal file at a time. It never opens a multi-file

@@ -372,7 +372,7 @@ func TestQueryClosesReaderOnFieldIndexFault(t *testing.T) {
 		defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
 		defer func() { reason = recover() }()
 		_, _ = f.exploreSelectedFile(reader, netdataSelectedJournalFile{Path: path}, progress,
-			netdataRequest{}, nil, options, nil, nil, &combined)
+			netdataRequest{}, false, nil, nil, options, nil, nil, &combined)
 		return nil
 	}()
 	if _, ok := fault.(interface{ Addr() uintptr }); !ok {

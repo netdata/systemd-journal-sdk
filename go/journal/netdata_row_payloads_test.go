@@ -12,12 +12,12 @@ const rowPayloadsTestTime = uint64(1_700_000_000_000_000)
 
 // writeRowPayloadsTestJournal writes one row per offset, in microseconds, and
 // names each row after its file and its offset.
-func writeRowPayloadsTestJournal(t *testing.T, path string, offsets ...uint64) {
+func writeRowPayloadsTestJournal(t testing.TB, path string, offsets ...uint64) {
 	t.Helper()
 	writeRowPayloadsTestJournalWithOptions(t, path, testOptions(), offsets...)
 }
 
-func writeRowPayloadsTestJournalWithOptions(t *testing.T, path string, options Options, offsets ...uint64) {
+func writeRowPayloadsTestJournalWithOptions(t testing.TB, path string, options Options, offsets ...uint64) {
 	t.Helper()
 	writer, err := Create(path, options)
 	if err != nil {

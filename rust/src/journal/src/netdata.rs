@@ -268,9 +268,16 @@ impl NetdataFunctionProfile for SystemdJournalPluginProfile {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PagingMode {
+    Default,
+    Observed,
+    Ordered,
+}
+
 #[derive(Debug, Clone)]
 pub struct NetdataJournalFunction<P = SystemdJournalProfile> {
-    observed_time_paging: bool,
+    paging: PagingMode,
     config: NetdataFunctionConfig,
     profile: P,
 }
@@ -343,7 +350,7 @@ impl Default for NetdataFunctionRunOptions<'_> {
 impl NetdataJournalFunction<SystemdJournalProfile> {
     pub fn systemd_journal() -> Self {
         Self {
-            observed_time_paging: false,
+            paging: PagingMode::Default,
             config: NetdataFunctionConfig::systemd_journal(),
             profile: SystemdJournalProfile,
         }
@@ -353,7 +360,7 @@ impl NetdataJournalFunction<SystemdJournalProfile> {
 impl NetdataJournalFunction<SystemdJournalPluginProfile> {
     pub fn systemd_journal_plugin_compatible() -> Self {
         Self {
-            observed_time_paging: false,
+            paging: PagingMode::Default,
             config: NetdataFunctionConfig::systemd_journal(),
             profile: SystemdJournalPluginProfile,
         }
@@ -374,13 +381,25 @@ where
         Self {
             config,
             profile,
-            observed_time_paging: false,
+            paging: PagingMode::Default,
         }
     }
 
     /// Select by observed time and page by unique journal time in one Log chain.
     pub fn with_observed_time_paging(mut self) -> Self {
-        self.observed_time_paging = true;
+        self.paging = PagingMode::Observed;
+        self
+    }
+
+    /// Page forward across overlapping application logs. Within each file,
+    /// journal realtime must strictly increase and equal the effective timestamp
+    /// (no earlier `_SOURCE_REALTIME_TIMESTAMP`). Different files may share
+    /// timestamps. If caller state supplies `msg_first_realtime_usec`, it must
+    /// be at or before the file's first journal timestamp. Leave it as `None`
+    /// to use the journal header. The SDK trusts these guarantees without scanning.
+    /// Only forward data-only queries without delta or tail change.
+    pub fn with_ordered_journal_paging(mut self) -> Self {
+        self.paging = PagingMode::Ordered;
         self
     }
 
@@ -398,7 +417,8 @@ where
         request: &Value,
         mut options: NetdataFunctionRunOptions<'_>,
     ) -> Result<Value> {
-        let request = NetdataRequest::parse_mode(request, &self.config, self.observed_time_paging)?;
+        let request =
+            NetdataRequest::parse_mode(request, &self.config, self.paging == PagingMode::Observed)?;
         let collection = collect_journal_files(directory)?;
         let paths = collection.files;
         if request.info {
@@ -499,11 +519,26 @@ where
             ExplorerSamplingState::for_query(&query, histogram_bucket_count_for_query(&query));
         let started = Instant::now();
         let total_files = files.len();
+        let row_only = request.data_only && !request.delta && !request.tail;
+        let ordered_forward = row_only
+            && self.paging == PagingMode::Ordered
+            && request.direction == Direction::Forward;
         for (file_index, file) in files.iter().enumerate() {
             let path = &file.path;
             if should_stop_before_file(&mut combined, deadline, options) {
                 break;
             }
+            // Files sort by last entry. A late start excludes only this file.
+            // Strict order within a file leaves the merged edge unadjusted.
+            let page_end = if ordered_forward && combined.rows.len() >= request.limit {
+                let edge = combined.rows[request.limit - 1].row.realtime_usec;
+                if file.order.msg_first_realtime_usec > edge {
+                    continue;
+                }
+                Some(edge)
+            } else {
+                None
+            };
             let Some(mut reader) = self.open_file_for_explore(
                 path,
                 &mut combined,
@@ -515,12 +550,19 @@ where
             };
             combined.matched_files = combined.matched_files.saturating_add(1);
             combined.matched_paths.push(path.clone());
-            let query = request.file_query(files.len(), reader.header(), &file.order);
+            let mut query = request.file_query(files.len(), reader.header(), &file.order);
+            if let Some(edge) = page_end {
+                // The retained edge is inside the request window. Include cross-file ties.
+                query.before_realtime_usec = Some(edge);
+                query.realtime_slack_usec = 0;
+                query.use_source_realtime = false;
+            }
             collect_column_fields_for_file(&mut reader, request, path, &mut combined);
             let explored = self.explore_single_file(
                 &mut reader,
                 request,
                 &query,
+                ordered_forward,
                 deadline,
                 options,
                 &combined,
@@ -541,10 +583,20 @@ where
                 result,
                 stop_reason,
                 &mut combined,
-                files,
-                file_index,
                 progress_context(file_index, total_files, started),
             )? {
+                break;
+            }
+            if row_only
+                && !ordered_forward
+                && combined.rows.len() >= request.limit
+                && remaining_files_cannot_affect_data_page(
+                    &combined,
+                    request,
+                    files,
+                    file_index + 1,
+                )
+            {
                 break;
             }
         }
@@ -581,6 +633,7 @@ where
         reader: &mut FileReader,
         request: &NetdataRequest,
         query: &ExplorerQuery,
+        ordered_forward: bool,
         deadline: Option<Instant>,
         options: &mut NetdataFunctionRunOptions<'_>,
         combined: &CombinedResult,
@@ -595,6 +648,8 @@ where
             emit_explorer_progress(options, combined, explorer_progress, progress);
         };
         let mut control = ExplorerControl::new();
+        // In strict order, later rows in this file cannot displace or tie a full batch.
+        control.stop_at_batch_limit = ordered_forward;
         if request.observed_time_paging {
             control.observed_window =
                 Some((request.after_realtime_usec, request.before_realtime_usec));
@@ -642,7 +697,7 @@ where
             "pagination": {
                 "enabled": true,
                 "key": "anchor",
-                "column": pagination_column(self.observed_time_paging),
+                "column": pagination_column(self.paging == PagingMode::Observed),
                 "units": "timestamp_usec",
             },
             "status": 200,
@@ -796,7 +851,7 @@ where
         column_fields: &BTreeSet<String>,
     ) -> Columns {
         let mut order = vec!["timestamp".to_string(), "rowOptions".to_string()];
-        if self.observed_time_paging {
+        if self.paging == PagingMode::Observed {
             push_unique(&mut order, pagination_column(true));
         }
         push_unique_many(&mut order, &self.config.default_view_keys);
@@ -824,7 +879,9 @@ where
         let mut map = Map::new();
         for (index, key) in order.iter().enumerate() {
             let mut metadata = column_metadata(key, index);
-            if self.observed_time_paging && (key == "timestamp" || key == pagination_column(true)) {
+            if self.paging == PagingMode::Observed
+                && (key == "timestamp" || key == pagination_column(true))
+            {
                 let cursor = key == pagination_column(true);
                 metadata["unique_key"] = Value::from(cursor);
                 if cursor {
@@ -853,7 +910,7 @@ where
                 let mut row = Vec::with_capacity(column_order.len());
                 for column in column_order {
                     let value = match column.as_str() {
-                        "timestamp" if self.observed_time_paging => {
+                        "timestamp" if self.paging == PagingMode::Observed => {
                             let source = first_value(&fields, "_SOURCE_REALTIME_TIMESTAMP")
                                 .and_then(crate::explorer::parse_source_realtime);
                             Value::from(crate::explorer::effective_realtime_from_scan(
@@ -861,7 +918,7 @@ where
                                 located.row.realtime_usec,
                             ))
                         }
-                        "journal_timestamp" if self.observed_time_paging => {
+                        "journal_timestamp" if self.paging == PagingMode::Observed => {
                             Value::from(located.row.realtime_usec)
                         }
                         "timestamp" => Value::from(located.row.realtime_usec),
@@ -2917,8 +2974,6 @@ fn finish_explored_file(
     selected: CursorRows,
     stop_reason: Option<ExplorerStopReason>,
     combined: &mut CombinedResult,
-    files: &[SelectedJournalFile],
-    file_index: usize,
     progress: ProgressContext,
 ) -> Result<bool> {
     update_learned_realtime_delta(options, &file.path, &file.order, &selected.result.stats);
@@ -2937,11 +2992,7 @@ fn finish_explored_file(
         }
         return Ok(true);
     }
-    Ok(request.data_only
-        && !request.delta
-        && !request.tail
-        && combined.rows.len() >= request.limit
-        && remaining_files_cannot_affect_data_page(combined, request, files, file_index + 1))
+    Ok(false)
 }
 
 fn file_metadata(
@@ -5048,7 +5099,7 @@ mod tests {
         let repo_file = RepoFile::from_path(path).unwrap();
         let options = JournalFileOptions::new(test_uuid(1), test_uuid(2), test_uuid(3))
             .with_file_id(test_uuid(file_id))
-            .with_data_hash_table_buckets(64);
+            .with_data_hash_table_buckets(times.len().max(64));
         let mut file = JournalFile::<MmapMut>::create(&repo_file, options).unwrap();
         let mut writer = JournalWriter::new(&mut file, 1, test_uuid(4)).unwrap();
         for (index, time) in times.iter().enumerate() {
@@ -5216,6 +5267,255 @@ mod tests {
                 located.row.payloads,
                 [format!("MESSAGE=row-{time}").into_bytes()]
             );
+        }
+    }
+
+    fn ordered_page_request(last: usize) -> Value {
+        json!({"after": 1_700_000_000, "before": 1_700_000_300,
+            "direction":"forward", "data_only":true, "last": last})
+    }
+
+    #[test]
+    fn netdata_ordered_forward_pages() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path();
+        let second = 1_000_000;
+        write_page_journal(
+            &path.join("a1.journal"),
+            5,
+            &[second, 2 * second, 3 * second],
+        );
+        write_page_journal(
+            &path.join("a2.journal"),
+            6,
+            &[100 * second, 101 * second, 102 * second],
+        );
+        write_page_journal(&path.join("a3.journal"), 7, &[200 * second, 201 * second]);
+        // b sorts last by end time, but has two rows on the second page.
+        write_page_journal(
+            &path.join("b.journal"),
+            8,
+            &[4 * second, 50 * second, 250 * second],
+        );
+
+        let query = NetdataJournalFunction::systemd_journal_plugin_compatible()
+            .with_ordered_journal_paging();
+        let mut req = ordered_page_request(3);
+        for (i, want) in [
+            &["row-3000000", "row-2000000", "row-1000000"][..],
+            &["row-100000000", "row-50000000", "row-4000000"],
+            &["row-200000000", "row-102000000", "row-101000000"],
+            &["row-250000000", "row-201000000"],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let page = query.run_directory_request_json(path, &req).unwrap();
+            assert_eq!(response_column_strings(&page, "MESSAGE"), want);
+            if i == 0 {
+                assert_eq!(page["_journal_files"]["matched"], 1);
+            }
+            req["anchor"] = json!(response_column_u64s(&page, "timestamp")[0]);
+        }
+    }
+
+    #[test]
+    fn netdata_ordered_forward_boundary() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path();
+        write_stepped_netdata_test_journal(path, "a.journal", 2, ROW_TIME + 10, 10);
+        write_page_journal(&path.join("b.journal"), 6, &[30_000_000]);
+        write_page_journal(&path.join("c.journal"), 7, &[20, 21, 60_000_000]);
+        let query = NetdataJournalFunction::systemd_journal_plugin_compatible()
+            .with_ordered_journal_paging();
+        let mut req = ordered_page_request(2);
+        req["selections"] = json!({"MESSAGE":["row-0", "row-1", "row-20", "row-21"]});
+        let page = query.run_directory_request_json(path, &req).unwrap();
+        assert_eq!(
+            response_column_strings(&page, "MESSAGE"),
+            ["row-20", "row-1", "row-0"]
+        );
+        let at = ROW_TIME + 20;
+        assert_eq!(response_column_u64s(&page, "timestamp"), [at, at, at - 10]);
+        // The exact filter also matches row-21, one microsecond past the edge.
+        assert_eq!(page["_stats"]["sdk_explorer"]["rows_examined"], 3);
+        req["anchor"] = json!(at);
+        let next = query.run_directory_request_json(path, &req).unwrap();
+        assert_eq!(response_column_strings(&next, "MESSAGE"), ["row-21"]);
+    }
+
+    #[test]
+    fn netdata_ordered_forward_batch_stop() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path();
+        write_page_journal(&path.join("a.journal"), 5, &[100, 101, 102]);
+        write_page_journal(&path.join("b.journal"), 6, &[115]);
+        write_page_journal(&path.join("c.journal"), 7, &[10, 11, 12, 20, 21, 22, 200]);
+        write_page_journal(&path.join("d.journal"), 8, &[12, 13, 250]);
+
+        let mut req = ordered_page_request(2);
+        req["anchor"] = json!(ROW_TIME + 10);
+        let query = NetdataJournalFunction::systemd_journal_plugin_compatible()
+            .with_ordered_journal_paging();
+        for filter in ["", "-1"] {
+            req["query"] = json!(filter); // "-1" matches the anchor and both batches, but misses 20..22.
+            let page = query.run_directory_request_json(path, &req).unwrap();
+            assert_eq!(
+                response_column_u64s(&page, "timestamp"),
+                [ROW_TIME + 12, ROW_TIME + 12, ROW_TIME + 11]
+            );
+            assert_eq!(page["partial"], false);
+            // Two rows in a, the anchor and two retained rows in c, then the tie in d.
+            assert_eq!(
+                page["_stats"]["sdk_explorer"]["rows_examined"], 6,
+                "{filter:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn netdata_ordered_other_queries() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path();
+        write_page_journal(&path.join("a.journal"), 5, &[10, 20]);
+        write_page_journal(&path.join("b.journal"), 6, &[30_000_000]);
+        write_page_journal(&path.join("c.journal"), 7, &[15, 60_000_000]);
+        let base = NetdataJournalFunction::systemd_journal_plugin_compatible();
+        let ordered = base.clone().with_ordered_journal_paging();
+        for changes in [
+            json!({"data_only":false}),
+            json!({"delta":true}),
+            json!({"direction":"backward"}),
+            json!({"tail":true,"anchor":ROW_TIME+10,"if_modified_since":1}),
+        ] {
+            let mut req = ordered_page_request(2);
+            req.as_object_mut()
+                .unwrap()
+                .extend(changes.as_object().unwrap().clone());
+            let want = base.run_directory_request_json(path, &req).unwrap();
+            let got = ordered.run_directory_request_json(path, &req).unwrap();
+            for key in [
+                "status",
+                "data",
+                "_journal_files",
+                "items",
+                "items_delta",
+                "pagination",
+            ] {
+                assert_eq!(got[key], want[key], "{changes} changed {key}");
+            }
+        }
+    }
+
+    // One earlier candidate, then entries beyond the first file's page edge.
+    fn ordered_overlap_tail(tail: u64) -> Vec<u64> {
+        std::iter::once(99_999_999)
+            .chain(120_000_000..120_000_000 + tail)
+            .collect()
+    }
+
+    // "-1" matches the earlier batch. The misses are inside the old page edge.
+    // The final entry places this file last in the traversal.
+    fn ordered_full_batch_tail(tail: u64) -> Vec<u64> {
+        (10_000_000..10_000_200)
+            .chain(20_000_000..20_000_000 + tail)
+            .chain(std::iter::once(200_000_000))
+            .collect()
+    }
+
+    fn ordered_overlap_fixture(path: &Path, times: Vec<u64>) -> impl FnMut(&str) -> Value + '_ {
+        let first: Vec<_> = (100_000_000..100_000_200).collect();
+        write_page_journal(&path.join("a.journal"), 5, &first);
+        write_page_journal(&path.join("b.journal"), 6, &[115_000_000]);
+        write_page_journal(&path.join("c.journal"), 7, &times);
+        let mut req = ordered_page_request(200);
+        let query = NetdataJournalFunction::systemd_journal_plugin_compatible()
+            .with_ordered_journal_paging();
+        let mut state = TestNetdataState::default();
+        move |filter| {
+            req["query"] = json!(filter);
+            query
+                .run_directory_request_json_with_options(
+                    path,
+                    &req,
+                    NetdataFunctionRunOptions {
+                        state: Some(&mut state),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+        }
+    }
+
+    fn check_ordered_overlap(page: &Value, filter: &str) -> u64 {
+        let first = ROW_TIME
+            + match filter {
+                "100000" => 100_000_000,
+                "-1" => 10_000_000,
+                _ => 99_999_999,
+            };
+        let times = response_column_u64s(page, "timestamp");
+        assert_eq!(times, (first..first + 200).rev().collect::<Vec<_>>());
+        assert_eq!(page["partial"], false);
+        page["_stats"]["sdk_explorer"]["rows_examined"]
+            .as_u64()
+            .unwrap()
+    }
+
+    #[test]
+    fn netdata_ordered_forward_scan_bound() {
+        let dir = TempDir::new().unwrap();
+        let mut query = ordered_overlap_fixture(dir.path(), ordered_overlap_tail(512));
+        for filter in ["", "row", "100000"] {
+            assert_eq!(
+                check_ordered_overlap(&query(filter), filter),
+                201,
+                "{filter:?}"
+            );
+        }
+        let batch_dir = TempDir::new().unwrap();
+        let mut batch = ordered_overlap_fixture(batch_dir.path(), ordered_full_batch_tail(512));
+        let page = batch("-1");
+        assert_eq!(check_ordered_overlap(&page, "-1"), 400);
+        let stats = &page["_stats"]["sdk_explorer"];
+        assert_eq!(stats["fts_scans"], 400);
+        assert_eq!(stats["data_payloads_loaded"], 400);
+    }
+
+    #[test]
+    #[ignore = "manual paging benchmark"]
+    fn benchmark_netdata_ordered_forward_overlap() {
+        for tail in [1000, 100_000] {
+            let dir = TempDir::new().unwrap();
+            let batch_dir = TempDir::new().unwrap();
+            let mut overlap = ordered_overlap_fixture(dir.path(), ordered_overlap_tail(tail));
+            let mut batch =
+                ordered_overlap_fixture(batch_dir.path(), ordered_full_batch_tail(tail));
+            for (name, filter) in [
+                ("unfiltered", ""),
+                ("all_hits", "row"),
+                ("no_tail_hits", "100000"),
+                ("full_batch_before_misses", "-1"),
+            ] {
+                let query = if filter == "-1" {
+                    &mut batch
+                } else {
+                    &mut overlap
+                };
+                let examined = check_ordered_overlap(&query(filter), filter);
+                let mut elapsed = Vec::new();
+                for _ in 0..21 {
+                    let start = Instant::now();
+                    let page = query(filter);
+                    elapsed.push(start.elapsed());
+                    check_ordered_overlap(&page, filter);
+                }
+                elapsed.sort_unstable();
+                eprintln!(
+                    "{name}/{tail}: {examined} rows, median {:?}",
+                    elapsed[elapsed.len() / 2]
+                );
+            }
         }
     }
 

@@ -1,6 +1,6 @@
 # SOW Status
 
-Last updated: 2026-12-25
+Last updated: 2026-12-26
 
 ## Completed SDK query work
 
@@ -58,6 +58,9 @@ order; the user may reorder it.
 26. SOW-0175 - Split the journalctl rewrites by responsibility (tracked by user
     decision 2026-11-07; after SOW-0097).
 27. SOW-0192 - Rust query rows with one open per file (completed 2026-12-25).
+28. SOW-0193 - Ordered-journal paging over overlapping files (completed 2026-12-26).
+29. SOW-0196 - Equal timestamps beyond the per-file page limit.
+30. SOW-0197 - Sparse forward searches in overlapping files.
 
 ## Current
 
@@ -65,6 +68,8 @@ None.
 
 ## Pending
 
+- SOW-0197 - Sparse forward searches in overlapping generic journals, from SOW-0193.
+- SOW-0196 - Equal timestamps beyond the per-file page limit, from SOW-0193.
 - SOW-0066 - V1 Release: v1.0.0 API freeze and release; not scheduled (user
   decision 2026-11-03). Netdata gate is SOW-0164.
 - SOW-0098 - Rust Legacy Core Duplication Debt: real `jf` duplication; feeds
@@ -109,6 +114,13 @@ None.
   Needs a fix-choice decision at activation.
 
 ## Recently Closed Or Completed
+
+- SOW-0193 - Ordered-journal paging, completed 2026-12-26. Go and Rust
+  can page forward over overlapping files with strictly increasing
+  journal times per file and no earlier source time. This is opt-in.
+  Each ordered row-only scan stops when its batch fills. File start
+  overrides must be lower bounds. Default traversal and displayed
+  timestamps are unchanged.
 
 - SOW-0192 - Rust Query Rows With One Open Per File, completed 2026-12-25.
   Rust reads selected entries at recorded offsets, opening each path once

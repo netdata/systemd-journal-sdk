@@ -1384,7 +1384,7 @@ func responseColumnStrings(t *testing.T, response map[string]any, field string) 
 	return out
 }
 
-func responseColumnUint64s(t *testing.T, response map[string]any, field string) []uint64 {
+func responseColumnUint64s(t testing.TB, response map[string]any, field string) []uint64 {
 	t.Helper()
 	index := responseColumnIndex(t, response, field)
 	rows := anySlice(t, response["data"])
@@ -1399,7 +1399,7 @@ func responseColumnUint64s(t *testing.T, response map[string]any, field string) 
 	return out
 }
 
-func responseColumnIndex(t *testing.T, response map[string]any, field string) int {
+func responseColumnIndex(t testing.TB, response map[string]any, field string) int {
 	t.Helper()
 	columns := anyMap(t, response["columns"])
 	column := anyMap(t, columns[field])
@@ -1494,7 +1494,7 @@ func assertUniqueMessages(t *testing.T, messages []string) {
 	}
 }
 
-func anySlice(t *testing.T, value any) []any {
+func anySlice(t testing.TB, value any) []any {
 	t.Helper()
 	slice, ok := value.([]any)
 	if !ok {
@@ -1503,7 +1503,7 @@ func anySlice(t *testing.T, value any) []any {
 	return slice
 }
 
-func anyMap(t *testing.T, value any) map[string]any {
+func anyMap(t testing.TB, value any) map[string]any {
 	t.Helper()
 	object, ok := value.(map[string]any)
 	if !ok {

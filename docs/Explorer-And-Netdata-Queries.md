@@ -140,6 +140,38 @@ selected time window has no values for the histogram field.
 
 The generic SDK Explorer stays separate from Netdata-specific response shaping.
 
+### Paging overlapping application logs
+
+Use Go `WithOrderedJournalPaging()` or Rust `with_ordered_journal_paging()`
+on the Netdata Logs function when several writers share a query directory.
+For example, one job can rotate files while another keeps a single file
+open. Default forward paging can miss rows in the long file because it
+stops when the next file starts beyond the page.
+
+Use this option only if the following conditions hold for every selected
+file, including archives.
+
+- Journal realtime strictly increases within the file. The SDK's high-level
+  Log writers enforce this. Different files can share timestamps.
+- Each entry pages by journal realtime. An earlier
+  `_SOURCE_REALTIME_TIMESTAMP` would change the effective time.
+- If caller state supplies a file start time, it must be at or before
+  the first entry's journal timestamp. When unsure, leave Go
+  `MsgFirstRealtimeUsec` as `nil` or Rust `msg_first_realtime_usec` as
+  `None` to use the journal header.
+
+The SDK trusts these guarantees. A clock rollback, duplicate times within a
+file or an earlier source time can cause missing rows. A cached start time
+even one microsecond too late can hide a tie at the page boundary.
+
+For forward `data_only` pages without `delta` or `tail`, the SDK stops
+scanning each file once it has retained `last` eligible rows from that
+file. It still checks other files for earlier rows and ties at the page
+boundary. Keep all returned rows, even if there are more than `last`.
+Pass the first returned `timestamp` as the next exclusive `anchor` and keep
+the time window unchanged. Other query modes and timestamp presentation
+stay the same.
+
 ### Paging a single application journal by observed time
 
 Use Go `WithObservedTimePaging()` or Rust `with_observed_time_paging()` on the
