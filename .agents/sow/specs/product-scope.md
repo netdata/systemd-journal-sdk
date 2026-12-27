@@ -314,6 +314,8 @@ Reader compatibility:
   entry is no longer available, the row retains its position, timestamp and
   file path without journal fields. The response is partial and lists the
   affected files and cursors in page order in `_journal_files.errors`.
+  With observed-time paging, the row's `timestamp` is then its journal time,
+  because its source time is one of the missing fields.
   Only successful expansions count toward `returned_row_expansions`.
   The cursor comes from the ENTRY header. Checking it does not validate
   ENTRY-to-DATA links. Strict index verification requires writer exclusion.

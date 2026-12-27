@@ -18,6 +18,8 @@ function layer:
 - A selected row that rotation, retention or damage made unavailable keeps its
   place, timestamp and file path, without journal fields. The response sets
   `partial` to `true` and names the file and cursor in `_journal_files.errors`.
+  With observed-time paging, the `timestamp` of such a row is its journal time,
+  because its source time is one of the missing fields.
   In `v0.12.0` such a row could show the fields of another entry, also in an
   intact file whose clock was set back.
 

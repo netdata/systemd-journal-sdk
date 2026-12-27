@@ -19,6 +19,8 @@ function layer:
 - A selected row that rotation, retention or damage made unavailable keeps its
   place, timestamp and file path, without journal fields. The response sets
   `partial` to `true` and names the file and cursor in `_journal_files.errors`.
+  With observed-time paging, the `timestamp` of such a row is its journal time,
+  because its source time is one of the missing fields.
   `0.12.0` left such rows out of the page.
 
 Upgrading from Rust `0.11.x`: `0.12.0` adds and removes no public types, enum
