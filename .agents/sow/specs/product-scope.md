@@ -18,7 +18,7 @@ alias it as `journal` in Cargo dependencies to keep the existing
 
 ```toml
 [dependencies]
-journal = { package = "systemd-journal-sdk", version = "0.12.0" }
+journal = { package = "systemd-journal-sdk", version = "0.12.1" }
 ```
 
 The Rust workspace also publishes lower-level project-prefixed packages for
@@ -35,13 +35,15 @@ Netdata Rust integrations:
 
 ## Go Module Release
 
-Go consumers install `github.com/netdata/systemd-journal-sdk/go@v0.12.0`.
-The paired Rust/Go `0.12.0` release makes a full disk an ordinary writer error
-in both languages; Go also turns remaining mapped-memory faults into errors,
-lowers `VerifyIndex` memory and separates damage from unreadable files. Root
-`v0.12.0` and submodule `go/v0.12.0` tags must identify the same release source
-commit, and Rust registry packages `0.12.0` are published from that commit.
-The previous paired `0.11.0` release hardened readers and writers against
+Go consumers install `github.com/netdata/systemd-journal-sdk/go@v0.12.1`.
+The paired Rust/Go `0.12.1` release reads the rows of a Netdata query page with
+one open per file and changes no public API. Root `v0.12.1` and submodule
+`go/v0.12.1` tags must identify the same release source commit, and Rust
+registry packages `0.12.1` are published from that commit.
+The paired `0.12.0` release made a full disk an ordinary writer error
+in both languages; Go also turned remaining mapped-memory faults into errors,
+lowered `VerifyIndex` memory and separated damage from unreadable files.
+The paired `0.11.0` release hardened readers and writers against
 damaged and interrupted files, added single-file boot listing and
 `BootListOptions`, export and JSON entry encoders, verification-key parsing,
 directional cursor seeks and observed-time paging for the Netdata logs

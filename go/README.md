@@ -3,15 +3,17 @@
 This module contains pure-Go systemd journal reader and writer components. It
 does not use CGO, native addons, or libsystemd linkage.
 
-Install Go release `v0.12.0`:
+Install Go release `v0.12.1`:
 
 ```sh
-go get github.com/netdata/systemd-journal-sdk/go@v0.12.0
+go get github.com/netdata/systemd-journal-sdk/go@v0.12.1
 ```
 
-This release makes a full disk an ordinary error instead of a crash, turns
-memory faults in mapped files into errors, and lowers the memory `VerifyIndex`
-needs; see [the Go API guide](../docs/Go-API.md) for upgrade notes.
+This release reads the rows of a Netdata query page with one open per journal
+file; see [the Go API guide](../docs/Go-API.md) for upgrade notes.
+Release `v0.12.0` made a full disk an ordinary error instead of a crash, turned
+memory faults in mapped files into errors, and lowered the memory `VerifyIndex`
+needs.
 Release `v0.11.0` hardened readers and writers against damaged and interrupted
 files and added single-file boot listing and `BootListOptions`, export and JSON
 entry encoders, verification-key parsing, directional cursor seeks and

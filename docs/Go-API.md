@@ -7,8 +7,19 @@ Install the Go submodule:
 
 <!-- illustrative-only: registry install command -->
 ```sh
-go get github.com/netdata/systemd-journal-sdk/go@v0.12.0
+go get github.com/netdata/systemd-journal-sdk/go@v0.12.1
 ```
+
+Upgrading from Go `v0.12.0`: `v0.12.1` changes no public API. In the Netdata
+function layer:
+
+- Reading the rows of a page opens each journal file once instead of once per
+  row, without loading its entry array.
+- A selected row that rotation, retention or damage made unavailable keeps its
+  place, timestamp and file path, without journal fields. The response sets
+  `partial` to `true` and names the file and cursor in `_journal_files.errors`.
+  In `v0.12.0` such a row could show the fields of another entry, also in an
+  intact file whose clock was set back.
 
 Upgrading from Go `v0.11.x`: `v0.12.0` only adds to the API
 (`RootRetentionFileError`), so code that builds against `v0.11.x` still builds.

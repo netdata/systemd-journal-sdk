@@ -11,7 +11,7 @@ alias if existing code should import it as `journal`:
 
 ```toml
 [dependencies]
-journal = { package = "systemd-journal-sdk", version = "0.12.0" }
+journal = { package = "systemd-journal-sdk", version = "0.12.1" }
 ```
 
 The workspace also publishes project-prefixed lower-level packages for
@@ -572,6 +572,16 @@ for API examples, caller exclusion, borrowed payloads and recovery costs. Failur
 after a possible file or publication-state mutation prevent further mutation and
 preserve uncertain files during cleanup. Validation and capacity failures known
 to precede mutation leave the writer reusable.
+
+Upgrading from Rust `0.12.0`: `0.12.1` changes no public API. In the Netdata
+function layer:
+
+- Reading the rows of a page opens each journal file once instead of once per
+  row, and decompresses each `.journal.zst` file once.
+- A selected row that rotation, retention or damage made unavailable keeps its
+  place, timestamp and file path, without journal fields. The response sets
+  `partial` to `true` and names the file and cursor in `_journal_files.errors`.
+  `0.12.0` left such rows out of the page.
 
 Upgrading from Rust `0.11.x`: `0.12.0` adds and removes no public types, enum
 variants or struct fields, so code that builds against `0.11.x` still builds.

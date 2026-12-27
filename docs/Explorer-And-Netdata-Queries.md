@@ -95,9 +95,9 @@ candidate-row traversal.
 Filter fields do not need expansion for exact filtering; filters use indexes.
 Returned rows are expanded only after the selected rows are known.
 
-After selecting a page, both SDKs open each file on that page once to read
-the selected entries at their recorded offsets. This also avoids decompressing
-a whole `.journal.zst` file for every row.
+Since `0.12.1`, after selecting a page, both SDKs open each file on that page
+once to read the selected entries at their recorded offsets. This also avoids
+decompressing a whole `.journal.zst` file for every row.
 
 If rotation, retention or damage makes a selected entry unavailable, the row
 keeps its place, timestamp and file path. Its journal fields are empty. The
