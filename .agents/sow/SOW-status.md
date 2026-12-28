@@ -1,6 +1,6 @@
 # SOW Status
 
-Last updated: 2026-12-27
+Last updated: 2026-12-28
 
 ## Completed SDK query work
 
@@ -78,9 +78,6 @@ None.
 - SOW-0125 - Netdata Filter Operators Gap Analysis: feature analysis; needs
   semantic decisions before implementation.
 - SOW-0162 - Publishable C Reader Crate: new, 2026-10-31.
-- SOW-0199 - v0.12.1 Publication: open; activates after the SOW-0198
-  preparation PR merges. Publishes the crates, pushes the paired tags and
-  covers the Netdata update.
 - SOW-0164 - Netdata SDK-Exclusive Adoption And Vendored Journal Removal:
   supersedes SOW-0049 and SOW-0050. libsystemd stays where available; the SDK
   replaces the vendored reader, with verified feature parity (2026-11-03).
@@ -109,6 +106,10 @@ None.
   Needs a fix-choice decision at activation.
 
 ## Recently Closed Or Completed
+
+- SOW-0199 - v0.12.1 Publication: completed 2026-12-28. All eight crates and the
+  paired tags are published from the SOW-0198 merge commit; the Netdata update
+  is `netdata/netdata` #25911.
 
 - SOW-0198 - v0.12.1 Release Preparation: completed 2026-12-27 in the release
   PR. Versions, install examples and upgrade notes for the SOW-0191 and
