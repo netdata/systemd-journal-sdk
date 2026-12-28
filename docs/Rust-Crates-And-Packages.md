@@ -6,7 +6,7 @@ Use `systemd-journal-sdk` for normal Rust integrations:
 
 ```toml
 [dependencies]
-journal = { package = "systemd-journal-sdk", version = "0.12.0" }
+journal = { package = "systemd-journal-sdk", version = "0.12.1" }
 ```
 
 The alias keeps source imports in the form:

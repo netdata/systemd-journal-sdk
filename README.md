@@ -75,7 +75,11 @@ Rust crates. Maintainers then push matching repository/Go tags using their
 existing access. See [the release guide](RELEASING.md) for one-time setup,
 source selection and recovery from an interrupted publication.
 
-Release `0.12.0` (Go and Rust) makes a full disk an ordinary error: writers
+Release `0.12.1` (Go and Rust) reads the rows of a Netdata query page with one
+open per journal file, and reports selected rows that are no longer available
+in the same way in both languages.
+
+Release `0.12.0` (Go and Rust) made a full disk an ordinary error: writers
 reserve disk space before they change a file, instead of letting the operating
 system end the process, and work again once there is space. Active files now
 occupy their full size on disk. Go also turns remaining memory faults in mapped
@@ -102,7 +106,7 @@ dependency alias:
 
 ```toml
 [dependencies]
-journal = { package = "systemd-journal-sdk", version = "0.12.0" }
+journal = { package = "systemd-journal-sdk", version = "0.12.1" }
 ```
 
 Advanced Rust consumers that need lower-level building blocks can also depend
@@ -119,10 +123,10 @@ on the project-prefixed internal packages:
 
 ## Go Package
 
-Install the Go module at `v0.12.0`:
+Install the Go module at `v0.12.1`:
 
 ```sh
-go get github.com/netdata/systemd-journal-sdk/go@v0.12.0
+go get github.com/netdata/systemd-journal-sdk/go@v0.12.1
 ```
 
 Go `v0.10.0` added opt-in dedicated root history retention

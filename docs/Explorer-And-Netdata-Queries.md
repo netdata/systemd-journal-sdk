@@ -95,14 +95,16 @@ candidate-row traversal.
 Filter fields do not need expansion for exact filtering; filters use indexes.
 Returned rows are expanded only after the selected rows are known.
 
-After selecting a page, both SDKs open each file on that page once to read
-the selected entries at their recorded offsets. This also avoids decompressing
-a whole `.journal.zst` file for every row.
+Since `0.12.1`, after selecting a page, both SDKs open each file on that page
+once to read the selected entries at their recorded offsets. This also avoids
+decompressing a whole `.journal.zst` file for every row.
 
 If rotation, retention or damage makes a selected entry unavailable, the row
 keeps its place, timestamp and file path. Its journal fields are empty. The
 response sets `partial` to `true` and lists the file and cursor in
 `_journal_files.errors`.
+With observed-time paging, the `timestamp` of such a row is
+its journal time, because its source time is one of the missing fields.
 
 The file ID and cursor identify the selected entry. A query can still read
 incorrect fields if a damaged entry points to another valid DATA object.

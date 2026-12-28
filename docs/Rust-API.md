@@ -8,8 +8,20 @@ The normal Rust dependency is the public SDK package:
 <!-- illustrative-only: crates.io dependency declaration -->
 ```toml
 [dependencies]
-journal = { package = "systemd-journal-sdk", version = "0.12.0" }
+journal = { package = "systemd-journal-sdk", version = "0.12.1" }
 ```
+
+Upgrading from Rust `0.12.0`: `0.12.1` changes no public API. In the Netdata
+function layer:
+
+- Reading the rows of a page opens each journal file once instead of once per
+  row, and decompresses each `.journal.zst` file once.
+- A selected row that rotation, retention or damage made unavailable keeps its
+  place, timestamp and file path, without journal fields. The response sets
+  `partial` to `true` and names the file and cursor in `_journal_files.errors`.
+  With observed-time paging, the `timestamp` of such a row is its journal time,
+  because its source time is one of the missing fields.
+  `0.12.0` left such rows out of the page.
 
 Upgrading from Rust `0.11.x`: `0.12.0` adds and removes no public types, enum
 variants or struct fields, so code that builds against `0.11.x` still builds.
@@ -106,8 +118,8 @@ type you need. For example, structured directory writes currently use
 <!-- illustrative-only: crates.io dependency declaration -->
 ```toml
 [dependencies]
-journal = { package = "systemd-journal-sdk", version = "0.12.0" }
-journal_log_writer = { package = "systemd-journal-sdk-log-writer", version = "0.12.0" }
+journal = { package = "systemd-journal-sdk", version = "0.12.1" }
+journal_log_writer = { package = "systemd-journal-sdk-log-writer", version = "0.12.1" }
 ```
 
 Callers that intentionally want local-host identity can also depend on
@@ -118,7 +130,7 @@ the writer explicitly.
 <!-- illustrative-only: crates.io dependency declaration -->
 ```toml
 [dependencies]
-journal_host = { package = "systemd-journal-sdk-host", version = "0.12.0" }
+journal_host = { package = "systemd-journal-sdk-host", version = "0.12.1" }
 ```
 
 ## Read One File
