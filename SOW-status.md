@@ -1,6 +1,6 @@
 # SOW Status
 
-Last updated: 2026-12-27
+Last updated: 2026-12-28
 
 This root file is a short convenience index. The canonical detailed SOW ledger
 is `.agents/sow/SOW-status.md`; if summaries differ, the canonical ledger wins.
@@ -11,7 +11,6 @@ None.
 
 ## Pending
 
-- SOW-0199 - v0.12.1 Publication: open; activates after the SOW-0198 PR merges.
 - SOW-0160 - Go XZ Reader Dictionary Allocation: open, not activated. Analysis
   done; the cost is the Go writer's 8 MiB declared XZ dictionary. No redesign
   or implementation is authorized until user decision D1.
@@ -28,6 +27,8 @@ None.
 
 ## Done
 
+- `SOW-0199-20261227-v0-12-1-publication.md` - completed 2026-12-28. Published the
+  paired `0.12.1` crates and tags and verified the Netdata consumers.
 - `SOW-0198-20261227-v0-12-1-release.md` - completed in the release PR. Prepared
   paired `0.12.1` versions, install guidance and upgrade notes.
 - `SOW-0192-20261225-rust-one-open-per-file.md` - completed.
